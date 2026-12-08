@@ -20,6 +20,15 @@ class StickyApp extends Gtk.Application {
         const p = new Gtk.CssProvider();
         if (p.load_from_string) p.load_from_string(CSS); else p.load_from_data(CSS, -1);
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+        this._desktopSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        this._desktopSettings.connect('changed::color-scheme', () => {
+            if (Store.getTheme() === 'system') this._applyTheme();
+        });
+        const dismiss = new Gio.SimpleAction({name: 'dismiss-options'});
+        dismiss.connect('activate', () => {
+            for (const window of this._wins.values()) window.dismissOptions();
+        });
+        this.add_action(dismiss);
     }
 
     vfunc_command_line(cmd) {
@@ -70,7 +79,18 @@ class StickyApp extends Gtk.Application {
 
     setTheme(theme) {
         Store.saveAppearance({theme});
-        for (const window of this._wins.values()) window.applyTheme(theme);
+        this._applyTheme();
+    }
+
+    prefersDark(theme) {
+        return theme === 'dark' || (theme === 'system' &&
+            this._desktopSettings.get_string('color-scheme') === 'prefer-dark');
+    }
+
+    _applyTheme() {
+        const theme = Store.getTheme();
+        const dark = this.prefersDark(theme);
+        for (const window of this._wins.values()) window.applyTheme(theme, dark);
     }
 
     forget(id) { this._wins.delete(id); }

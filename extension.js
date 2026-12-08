@@ -1,6 +1,8 @@
+import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
@@ -79,6 +81,8 @@ export default class StickyNotesExtension extends Extension {
 
         this._mapId = global.window_manager.connect('map', (_wm, actor) => this._onWindow(actor.meta_window, true));
         this._restackedId = global.display.connect('restacked', () => this._queueRestack());
+        this._noteActions = Gio.DBusActionGroup.get(Gio.DBus.session, 'org.abish.StickyNotes', '/org/abish/StickyNotes');
+        this._clickId = global.stage.connect('captured-event', (_stage, event) => this._onShellClick(event));
         this._loginManager = LoginManager.getLoginManager();
         this._sleepId = this._loginManager.connect('prepare-for-sleep', (_manager, sleeping) => {
             if (sleeping) this._hideUnpinned();
@@ -101,6 +105,8 @@ export default class StickyNotesExtension extends Extension {
         if (this._mapId) global.window_manager.disconnect(this._mapId);
         this._mapId = 0;
         global.display.disconnect(this._restackedId);
+        global.stage.disconnect(this._clickId);
+        this._noteActions = null;
         this._loginManager.disconnect(this._sleepId);
         this._loginManager = null;
         Main.sessionMode.disconnect(this._sessionId);
@@ -123,6 +129,17 @@ export default class StickyNotesExtension extends Extension {
         } catch (e) {
             Main.notifyError('Sticky Notes', `Could not start the notes app: ${e.message}`);
         }
+    }
+
+    _onShellClick(event) {
+        if ((event.type() === Clutter.EventType.BUTTON_PRESS || event.type() === Clutter.EventType.TOUCH_BEGIN) &&
+            this._handlers.has(global.display.focus_window)) {
+            // Shell surfaces can receive a click without taking focus from the note.
+            let actor = global.stage.get_event_actor(event);
+            while (actor && !(actor instanceof Meta.WindowActor)) actor = actor.get_parent();
+            if (!actor) this._noteActions.activate_action('dismiss-options', null);
+        }
+        return Clutter.EVENT_PROPAGATE;
     }
 
     _onWindow(win, fresh) {

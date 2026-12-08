@@ -41,7 +41,9 @@ try { index = JSON.parse(readFile(INDEX) ?? '{}'); } catch (_e) { index = {}; }
 let appearance = {};
 try { appearance = JSON.parse(readFile(APPEARANCE) ?? '{}') ?? {}; } catch (_e) { /* first run */ }
 
-export function getTheme() { return appearance.theme === 'dark' ? 'dark' : 'light'; }
+export function getTheme() {
+    return ['light', 'dark'].includes(appearance.theme) ? appearance.theme : 'system';
+}
 
 export function saveAppearance(changes) {
     Object.assign(appearance, changes);

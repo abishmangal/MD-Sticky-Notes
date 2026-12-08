@@ -32,12 +32,13 @@ class NoteWindow extends Gtk.ApplicationWindow {
         });
         this.connect_after('map', () => this.refreshTaskbarHints());
         this._setColor(Object.hasOwn(Store.COLORS, meta.color) ? meta.color : 'white', false);
-        this.set_opacity((meta.opacity ?? 100) / 100);
+        this.set_opacity(Math.round(meta.opacity ?? 100) / 100);
 
         this._buildHeader();
         this._buildBody();
         this._buildWidget();
-        this.applyTheme(Store.getTheme());
+        const theme = Store.getTheme();
+        this.applyTheme(theme, app.prefersDark(theme));
 
         const text = Store.readNote(id);
         this._buffer.set_text(text && !text.endsWith('\n') ? `${text}\n` : text, -1);
@@ -81,6 +82,7 @@ class NoteWindow extends Gtk.ApplicationWindow {
         const keys = new Gtk.EventControllerKey();
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
         keys.connect('key-pressed', (_c, keyval, _code, state) => {
+            if (keyval === Gdk.KEY_Escape && this.dismissOptions()) return true;
             if (!(state & Gdk.ModifierType.CONTROL_MASK)) return false;
             const shift = !!(state & Gdk.ModifierType.SHIFT_MASK);
             if (keyval === Gdk.KEY_n) { this._app.createNote(); return true; }
@@ -148,11 +150,16 @@ class NoteWindow extends Gtk.ApplicationWindow {
         }
     }
 
-    applyTheme(theme) {
-        const dark = theme === 'dark';
+    applyTheme(theme, dark) {
         this[dark ? 'add_css_class' : 'remove_css_class']('dark');
-        this._themeButton.set_active(dark);
+        this._themeButtons[theme].set_active(true);
         this._live.setDark(dark);
+    }
+
+    dismissOptions() {
+        if (!this._optionsPopover.get_visible()) return false;
+        this._optionsPopover.popdown();
+        return true;
     }
 
     _rememberSize() {
@@ -245,7 +252,13 @@ class NoteWindow extends Gtk.ApplicationWindow {
         pin.connect('toggled', () => { this._meta.pinned = pin.get_active(); Store.saveMeta(); this._updateTitle(); });
         row.append(pin);
         row.append(this._headerHeading);
-        const pop = new Gtk.Popover();
+        // An XWayland grab cannot see clicks on the Wayland desktop.
+        const pop = this._optionsPopover = new Gtk.Popover({autohide: false});
+        this.connect('notify::is-active', () => {
+            if (!this.is_active) this.dismissOptions();
+        });
+        const outsideClick = new Gtk.GestureClick({button: 0, propagation_phase: Gtk.PropagationPhase.CAPTURE});
+        this.add_controller(outsideClick);
         const options = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 8,
             margin_top: 8, margin_bottom: 8, margin_start: 8, margin_end: 8});
         const palette = new Gtk.Grid({column_spacing: 6, row_spacing: 6});
@@ -257,24 +270,26 @@ class NoteWindow extends Gtk.ApplicationWindow {
             palette.attach(swatch, i % 5, Math.floor(i / 5), 1, 1);
         });
         options.append(palette);
-        const mode = new Gtk.Box({spacing: 8});
-        mode.append(new Gtk.Label({label: 'Light'}));
-        this._themeButton = new Gtk.Switch({active: Store.getTheme() === 'dark'});
-        this._themeButton.update_property([Gtk.AccessibleProperty.LABEL], ['Dark mode']);
-        this._themeButton.connect('notify::active', () => {
-            const theme = this._themeButton.get_active() ? 'dark' : 'light';
-            if (theme !== Store.getTheme()) this._app.setTheme(theme);
-        });
-        mode.append(this._themeButton);
-        mode.append(new Gtk.Label({label: 'Dark'}));
+        const mode = new Gtk.Box({css_classes: ['linked']});
+        this._themeButtons = {};
+        for (const [theme, label] of [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]) {
+            const button = new Gtk.ToggleButton({label, hexpand: true});
+            if (theme !== 'system') button.set_group(this._themeButtons.system);
+            button.connect('toggled', () => {
+                if (button.get_active() && theme !== Store.getTheme()) this._app.setTheme(theme);
+            });
+            this._themeButtons[theme] = button;
+            mode.append(button);
+        }
         options.append(mode);
         const opacity = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 40, 100, 5);
         const opacityLabel = new Gtk.Label({xalign: 0, mnemonic_widget: opacity});
-        const updateOpacityLabel = () => opacityLabel.set_label(`Opacity ${opacity.get_value()}%`);
-        opacity.set_value(this._meta.opacity ?? 100);
+        const updateOpacityLabel = () => opacityLabel.set_label(`Opacity ${Math.round(opacity.get_value())}%`);
+        opacity.set_round_digits(0);
+        opacity.set_value(Math.round(this._meta.opacity ?? 100));
         updateOpacityLabel();
         opacity.connect('value-changed', () => {
-            this._meta.opacity = opacity.get_value();
+            this._meta.opacity = Math.round(opacity.get_value());
             this.set_opacity(this._meta.opacity / 100);
             updateOpacityLabel();
             Store.saveAppearance({opacity: this._meta.opacity});
@@ -291,6 +306,12 @@ class NoteWindow extends Gtk.ApplicationWindow {
         options.append(deleteButton);
         pop.set_child(options);
         const mb = new Gtk.MenuButton({icon_name: 'view-more-symbolic', popover: pop, tooltip_text: 'Note options'});
+        outsideClick.connect('pressed', (_gesture, _count, x, y) => {
+            if (!pop.get_visible()) return;
+            const target = this.pick(x, y, Gtk.PickFlags.DEFAULT);
+            if (target && target !== mb && !target.is_ancestor(mb) &&
+                target !== pop && !target.is_ancestor(pop)) this.dismissOptions();
+        });
         mb.add_css_class('flat');
         row.append(mb);
         row.append(btn('pan-up-symbolic', 'Collapse to heading', () => this._toggleCollapsed()));
