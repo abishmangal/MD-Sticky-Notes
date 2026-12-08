@@ -1,5 +1,6 @@
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import {filenameFor, listNoteFiles} from './note-files.js';
 
 export const DATA_DIR = GLib.build_filenamev([GLib.get_user_data_dir(), 'sticky-notes']);
 export const NOTES_DIR = GLib.build_filenamev([DATA_DIR, 'notes']);
@@ -23,7 +24,8 @@ export const COLORS = {
 for (const d of [NOTES_DIR, ATTACH_DIR]) GLib.mkdir_with_parents(d, 0o755);
 
 const dec = new TextDecoder(), enc = new TextEncoder();
-const notePath = id => GLib.build_filenamev([NOTES_DIR, `${id}.md`]);
+const pathFor = filename => GLib.build_filenamev([NOTES_DIR, filename]);
+const notePath = id => pathFor(listNoteFiles(NOTES_DIR).find(note => note.id === id)?.filename ?? `${id}.md`);
 
 function readFile(path) {
     try {
@@ -59,16 +61,7 @@ export function getMeta(id) {
 export function saveMeta() { writeFile(INDEX, JSON.stringify(index)); }
 
 export function listIds() {
-    const out = [];
-    try {
-        const en = Gio.File.new_for_path(NOTES_DIR).enumerate_children('standard::name,time::modified', 0, null);
-        let info;
-        while ((info = en.next_file(null))) {
-            const n = info.get_name();
-            if (n.endsWith('.md')) out.push([n.slice(0, -3), info.get_modification_date_time().to_unix()]);
-        }
-    } catch (_e) { /* empty */ }
-    return out.sort((a, b) => b[1] - a[1]).map(x => x[0]);
+    return listNoteFiles(NOTES_DIR).map(note => note.id);
 }
 
 export function newId() {
@@ -80,7 +73,21 @@ export function newId() {
     }
 }
 export const readNote = id => readFile(notePath(id)) ?? '';
-export const writeNote = (id, text) => writeFile(notePath(id), text);
+export function writeNote(id, text) {
+    const currentPath = notePath(id);
+    writeFile(currentPath, text);
+    if (!text.trim()) return;
+
+    const titledPath = pathFor(filenameFor(id, text));
+    if (currentPath === titledPath) return;
+    try {
+        Gio.File.new_for_path(currentPath).move(
+            Gio.File.new_for_path(titledPath), Gio.FileCopyFlags.NONE, null, null);
+    } catch (error) {
+        // The note has already been saved to its existing path.
+        console.warn(`Could not update the filename for note ${id}: ${error.message}`);
+    }
+}
 export function deleteNote(id) {
     try { Gio.File.new_for_path(notePath(id)).delete(null); } catch (_e) { /* gone */ }
     delete index[id];

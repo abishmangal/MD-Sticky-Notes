@@ -7,14 +7,10 @@ import Pango from 'gi://Pango';
 
 import * as Store from './store.js';
 import {LiveEditor} from './live.js';
+import {titleOf} from './note-files.js';
 
 let GdkX11 = null;
 try { GdkX11 = (await import('gi://GdkX11?version=4.0')).default; } catch (_e) { /* Wayland-only setup */ }
-
-export function titleOf(text) {
-    const first = text.split('\n').find(l => l.trim()) ?? '';
-    return first.replace(/^[\s#>*+\-[\]xX\d.)]+/, '').replace(/[*_`~=]/g, '').trim() || 'Empty note';
-}
 
 export const NoteWindow = GObject.registerClass(
 class NoteWindow extends Gtk.ApplicationWindow {
@@ -26,14 +22,15 @@ class NoteWindow extends Gtk.ApplicationWindow {
         this._meta = meta;
         this._timers = {};
         this.add_css_class('sticky');
-        // as an X11 (XWayland) window, ask the shell not to list it in the dock, overview or Alt+Tab
         this.connect('realize', () => {
-            const surf = this.get_surface();
-            if (GdkX11 && surf instanceof GdkX11.X11Surface) {
-                surf.set_skip_taskbar_hint(true);
-                surf.set_skip_pager_hint(true);
-            }
+            const surface = this.get_surface();
+            if (!GdkX11 || !(surface instanceof GdkX11.X11Surface)) return;
+
+            this.refreshTaskbarHints();
+            // Mutter can drop the hints across minimize and restore.
+            surface.connect('notify::state', () => this.refreshTaskbarHints());
         });
+        this.connect_after('map', () => this.refreshTaskbarHints());
         this._setColor(Object.hasOwn(Store.COLORS, meta.color) ? meta.color : 'white', false);
         this.set_opacity((meta.opacity ?? 100) / 100);
 
@@ -106,6 +103,13 @@ class NoteWindow extends Gtk.ApplicationWindow {
             return false;
         });
         this.add_controller(keys);
+    }
+
+    refreshTaskbarHints() {
+        const surface = this.get_surface();
+        if (!GdkX11 || !(surface instanceof GdkX11.X11Surface)) return;
+        surface.set_skip_taskbar_hint(true);
+        surface.set_skip_pager_hint(true);
     }
 
     _debounce(key, ms, fn) {

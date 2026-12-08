@@ -7,6 +7,7 @@ import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {listNoteFiles, titleOf} from './app/note-files.js';
 
 const DATA_DIR = GLib.build_filenamev([GLib.get_user_data_dir(), 'sticky-notes']);
 const NOTES_DIR = GLib.build_filenamev([DATA_DIR, 'notes']);
@@ -17,25 +18,18 @@ function noteTitle(path) {
     try {
         const [, bytes] = GLib.file_get_contents(path);
         const text = new TextDecoder().decode(bytes);
-        const first = text.split('\n').find(l => l.trim()) ?? '';
-        return first.replace(/^[\s#>*+\-[\]xX\d.)]+/, '').replace(/[*_`~=]/g, '').trim().slice(0, 40) || 'Empty note';
+        return titleOf(text).slice(0, 40);
     } catch (_e) {
         return 'Note';
     }
 }
 
 function listNotes() {
-    const out = [];
     try {
-        const en = Gio.File.new_for_path(NOTES_DIR).enumerate_children('standard::name,time::modified', 0, null);
-        let info;
-        while ((info = en.next_file(null))) {
-            const n = info.get_name();
-            if (n.endsWith('.md'))
-                out.push({id: n.slice(0, -3), mtime: info.get_modification_date_time().to_unix()});
-        }
-    } catch (_e) { /* no notes yet */ }
-    return out.sort((a, b) => b.mtime - a.mtime).slice(0, 15);
+        return listNoteFiles(NOTES_DIR).slice(0, 15);
+    } catch (_e) {
+        return [];
+    }
 }
 
 const Indicator = GObject.registerClass(
@@ -61,7 +55,7 @@ class StickyIndicator extends PanelMenu.Button {
         if (notes.length) {
             this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
             for (const n of notes)
-                add(noteTitle(GLib.build_filenamev([NOTES_DIR, `${n.id}.md`])), () => this._ext.launch(['--open', n.id]));
+                add(noteTitle(GLib.build_filenamev([NOTES_DIR, n.filename])), () => this._ext.launch(['--open', n.id]));
         }
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         add('Open notes folder', () => Gio.AppInfo.launch_default_for_uri(`file://${NOTES_DIR}`, null));

@@ -33,7 +33,14 @@ class StickyApp extends Gtk.Application {
 
     openNote(id, activate = true) {
         const existing = this._wins.get(id);
-        if (existing) { if (activate) { existing.unminimize(); existing.present(); } return; }
+        if (existing) {
+            if (activate) {
+                existing.refreshTaskbarHints();
+                existing.unminimize();
+                existing.present();
+            }
+            return;
+        }
         const meta = Store.getMeta(id);
         if (meta.open === false) {
             meta.open = true;

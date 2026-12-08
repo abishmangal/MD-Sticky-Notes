@@ -16,4 +16,4 @@ unzip md-sticky-notes@abish.zip -d ~/.local/share/gnome-shell/extensions/
 gnome-extensions enable md-sticky-notes@abish
 ```
 
-Notes are plain Markdown files in `~/.local/share/sticky-notes/notes/`. Images go in `~/.local/share/sticky-notes/attachments/`.
+Notes are plain Markdown files in `~/.local/share/sticky-notes/notes/`. When you save a note, its filename uses the heading followed by its stable note ID. Existing ID-only files take the new name on their next save. Images go in `~/.local/share/sticky-notes/attachments/`.
