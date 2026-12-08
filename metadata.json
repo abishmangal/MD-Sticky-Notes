@@ -1,8 +1,8 @@
 {
   "uuid": "md-sticky-notes@abish",
   "name": "Markdown Sticky Notes",
-  "description": "Desktop sticky notes with optional pinning with Obsidian-style markdown, images, tables and checklists.",
-  "shell-version": ["49", "50"],
+  "description": "Desktop sticky notes with optional pinning with Obsidian-style markdown, images, tables and checklists. Ubuntu 24.04 and 24.10 compatibility is experimental and untested.",
+  "shell-version": ["46", "47", "49", "50"],
   "session-modes": ["user", "unlock-dialog"],
   "version": 3
 }
