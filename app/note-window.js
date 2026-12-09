@@ -8,19 +8,22 @@ import Pango from 'gi://Pango';
 import * as Store from './store.js';
 import {LiveEditor} from './live.js';
 import {titleOf} from './note-files.js';
+import {decodeImage, readImageFile, readImageStream} from './images.js';
 
 let GdkX11 = null;
 try { GdkX11 = (await import('gi://GdkX11?version=4.0')).default; } catch (_e) { /* Wayland-only setup */ }
+const CLIPBOARD_IMAGES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/tiff', 'image/bmp'];
 
 export const NoteWindow = GObject.registerClass(
 class NoteWindow extends Gtk.ApplicationWindow {
-    constructor(app, id) {
+    constructor(app, id, text) {
         const meta = Store.getMeta(id);
         super({application: app, default_width: meta.w, default_height: meta.h});
         this._app = app;
         this.noteId = id;
         this._meta = meta;
         this._timers = {};
+        this._imageRequests = new Gio.Cancellable();
         this.add_css_class('sticky');
         this.connect('realize', () => {
             const surface = this.get_surface();
@@ -40,12 +43,14 @@ class NoteWindow extends Gtk.ApplicationWindow {
         const theme = Store.getTheme();
         this.applyTheme(theme, app.prefersDark(theme));
 
-        const text = Store.readNote(id);
         this._buffer.set_text(text && !text.endsWith('\n') ? `${text}\n` : text, -1);
         this._buffer.set_enable_undo(true);
         this._live.refresh();
         this._updateTitle();
-        this._buffer.connect('changed', () => this._debounce('save', 600, () => this._save()));
+        this._buffer.connect('changed', () => {
+            this._needsSave = true;
+            this._debounce('save', 600, () => this._save());
+        });
         this._setCollapsed(!!meta.collapsed);
         if (!text.trim() && !meta.collapsed) this._view.grab_focus();
 
@@ -66,15 +71,19 @@ class NoteWindow extends Gtk.ApplicationWindow {
                     });
             });
         this.connect('close-request', () => {
-            this._save();
+            if (!this._save()) return true;
             this._rememberSize();
-            for (const timer of Object.values(this._timers))
-                if (timer) GLib.source_remove(timer);
             if (!this._deleted) {
-                if (this._scrollReady && !meta.collapsed) this._meta.scroll = Math.round(adj.get_value());
-                if (!this._text().trim()) Store.deleteNote(id);
-                else { this._meta.open = false; Store.saveMeta(); }
+                try {
+                    if (this._scrollReady && !meta.collapsed) this._meta.scroll = Math.round(adj.get_value());
+                    if (!this._text().trim()) Store.deleteNote(id);
+                    else { this._meta.open = false; Store.saveMeta(); }
+                } catch (error) {
+                    this._showError('Could not close the note', error);
+                    return true;
+                }
             }
+            this._finishEditing();
             this._app.forget(id);
             return false;
         });
@@ -125,9 +134,37 @@ class NoteWindow extends Gtk.ApplicationWindow {
     _text() { return this._buffer.get_text(this._buffer.get_start_iter(), this._buffer.get_end_iter(), true); }
 
     _save() {
-        if (this._deleted) return;
-        Store.writeNote(this.noteId, this._text());
-        this._updateTitle();
+        if (this._deleted || !this._needsSave) return true;
+        try {
+            Store.writeNote(this.noteId, this._text());
+            this._needsSave = false;
+            this._lastSaveError = null;
+            this._updateTitle();
+            return true;
+        } catch (error) {
+            if (this._lastSaveError !== error.message) {
+                this._lastSaveError = error.message;
+                this._showError('Could not save the note', error);
+            }
+            return false;
+        }
+    }
+
+    _finishEditing() {
+        for (const timer of Object.values(this._timers))
+            if (timer) GLib.source_remove(timer);
+        this._imageRequests.cancel();
+        this._live.dispose();
+    }
+
+    saveForShutdown() {
+        this._save();
+        this._rememberSize();
+        this._finishEditing();
+    }
+
+    _showError(message, error) {
+        new Gtk.AlertDialog({message, detail: error.message}).show(this);
     }
 
     _updateTitle() {
@@ -344,23 +381,24 @@ class NoteWindow extends Gtk.ApplicationWindow {
 
         this._view.connect('paste-clipboard', () => {
             const cb = this._view.get_clipboard();
-            const f = cb.get_formats();
-            if (f.contain_gtype(Gdk.Texture.$gtype) && !f.contain_gtype(GObject.TYPE_STRING)) {
-                GObject.signal_stop_emission_by_name(this._view, 'paste-clipboard');
-                cb.read_texture_async(null, (_s, res) => {
-                    try {
-                        const tex = cb.read_texture_finish(res);
-                        if (tex) this._insertImage(Store.saveTexture(tex));
-                    } catch (e) { console.error(e); }
-                });
-            }
+            const formats = cb.get_formats();
+            const imageTypes = CLIPBOARD_IMAGES.filter(mime => formats.contain_mime_type(mime));
+            if (!imageTypes.length || formats.contain_gtype(GObject.TYPE_STRING)) return;
+            GObject.signal_stop_emission_by_name(this._view, 'paste-clipboard');
+            cb.read_async(imageTypes, GLib.PRIORITY_DEFAULT, this._imageRequests, (_clipboard, result) => {
+                try {
+                    const [stream, mime] = cb.read_finish(result);
+                    this._attachImage(readImageStream(stream, this._imageRequests), `pasted.${mime.split('/')[1]}`);
+                } catch (error) {
+                    if (!this._imageRequests.is_cancelled()) this._showError('Could not paste the image', error);
+                }
+            });
         });
 
         const drop = Gtk.DropTarget.new(Gio.File.$gtype, Gdk.DragAction.COPY);
         drop.connect('drop', (_t, file) => {
-            const ct = file.query_info('standard::content-type', 0, null).get_content_type();
-            if (!ct?.startsWith('image/')) return false;
-            this._insertImage(Store.importImage(file.get_path()));
+            if (!file.is_native()) return false;
+            this._attachImage(readImageFile(file, this._imageRequests), file.get_basename());
             return true;
         });
         this._view.add_controller(drop);
@@ -439,16 +477,26 @@ class NoteWindow extends Gtk.ApplicationWindow {
     _insert(text) { this._buffer.insert_at_cursor(text, -1); }
     _insertImage(name) { this._insert(`\n![[${name}]]\n`); }
 
+    async _attachImage(data, name) {
+        try {
+            const bytes = await data;
+            await decodeImage(bytes, this._imageRequests);
+            if (!this._imageRequests.is_cancelled()) this._insertImage(Store.saveImage(bytes, name));
+        } catch (error) {
+            if (!this._imageRequests.is_cancelled()) this._showError('Could not attach the image', error);
+        }
+    }
+
     _pickImage() {
         const filter = new Gtk.FileFilter();
         filter.set_name('Images');
         filter.add_mime_type('image/*');
         const filters = new Gio.ListStore({item_type: Gtk.FileFilter});
         filters.append(filter);
-        new Gtk.FileDialog({title: 'Insert image', filters}).open(this, null, (d, res) => {
+        new Gtk.FileDialog({title: 'Insert image', filters}).open(this, this._imageRequests, (d, res) => {
             try {
                 const f = d.open_finish(res);
-                if (f) this._insertImage(Store.importImage(f.get_path()));
+                if (f) this._attachImage(readImageFile(f, this._imageRequests), f.get_basename());
             } catch (_e) { /* cancelled */ }
         });
     }
@@ -479,8 +527,8 @@ class NoteWindow extends Gtk.ApplicationWindow {
         d.choose(this, null, (dlg, res) => {
             try {
                 if (dlg.choose_finish(res) !== 1) return;
-                this._deleted = true;
                 Store.deleteNote(this.noteId);
+                this._deleted = true;
                 this.close();
             } catch (_e) { /* cancelled */ }
         });

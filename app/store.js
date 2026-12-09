@@ -1,10 +1,10 @@
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
-import {filenameFor, listNoteFiles} from './note-files.js';
+import {
+    ATTACH_DIR, DATA_DIR, MAX_NOTE_BYTES, NOTES_DIR, filenameFor, listNoteFiles, prepareStorage,
+    privateFileInfo, readText, writePrivateFile,
+} from './note-files.js';
 
-export const DATA_DIR = GLib.build_filenamev([GLib.get_user_data_dir(), 'sticky-notes']);
-export const NOTES_DIR = GLib.build_filenamev([DATA_DIR, 'notes']);
-export const ATTACH_DIR = GLib.build_filenamev([DATA_DIR, 'attachments']);
 const APPEARANCE = GLib.build_filenamev([DATA_DIR, 'appearance.json']);
 const INDEX = GLib.build_filenamev([DATA_DIR, 'index.json']);
 
@@ -21,25 +21,23 @@ export const COLORS = {
     lavender: ['#dedfff', '#babef1'],
 };
 
-for (const d of [NOTES_DIR, ATTACH_DIR]) GLib.mkdir_with_parents(d, 0o755);
+prepareStorage();
 
-const dec = new TextDecoder(), enc = new TextEncoder();
+const enc = new TextEncoder();
 const pathFor = filename => GLib.build_filenamev([NOTES_DIR, filename]);
-const notePath = id => pathFor(listNoteFiles(NOTES_DIR).find(note => note.id === id)?.filename ?? `${id}.md`);
+const noteFile = id => listNoteFiles(NOTES_DIR).find(note => note.id === id);
 
-function readFile(path) {
+function readRecord(path) {
     try {
-        const [ok, bytes] = GLib.file_get_contents(path);
-        return ok ? dec.decode(bytes) : null;
-    } catch (_e) { return null; }
+        const data = JSON.parse(readText(Gio.File.new_for_path(path)));
+        if (data && typeof data === 'object' && !Array.isArray(data))
+            return Object.assign(Object.create(null), data);
+    } catch (_e) { /* first run or invalid data */ }
+    return Object.create(null);
 }
-const writeFile = (path, text) => GLib.file_set_contents(path, enc.encode(text));
-
-let index = {};
-try { index = JSON.parse(readFile(INDEX) ?? '{}'); } catch (_e) { index = {}; }
-
-let appearance = {};
-try { appearance = JSON.parse(readFile(APPEARANCE) ?? '{}') ?? {}; } catch (_e) { /* first run */ }
+const writeFile = (path, text) => writePrivateFile(path, enc.encode(text));
+const index = readRecord(INDEX);
+const appearance = readRecord(APPEARANCE);
 
 export function getTheme() {
     return ['light', 'dark'].includes(appearance.theme) ? appearance.theme : 'system';
@@ -58,7 +56,14 @@ export function initNewNote(id) {
 }
 
 export function getMeta(id) {
-    return index[id] ?? (index[id] = {color: 'white', w: 320, h: 360, open: true});
+    let meta = index[id];
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+        meta = {open: true};
+        index[id] = meta;
+    }
+    if (!Number.isInteger(meta.w) || meta.w < 1 || meta.w > 8192) meta.w = 320;
+    if (!Number.isInteger(meta.h) || meta.h < 1 || meta.h > 8192) meta.h = 360;
+    return meta;
 }
 export function saveMeta() { writeFile(INDEX, JSON.stringify(index)); }
 
@@ -66,18 +71,37 @@ export function listIds() {
     return listNoteFiles(NOTES_DIR).map(note => note.id);
 }
 
-export function newId() {
+export function createNote() {
     const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    const ids = new Set(listIds());
     for (;;) {
         let id = '';
         for (let i = 0; i < 6; i++) id += chars[Math.floor(Math.random() * chars.length)];
-        if (!GLib.file_test(notePath(id), GLib.FileTest.EXISTS)) return id;
+        if (ids.has(id)) continue;
+        try {
+            const file = Gio.File.new_for_path(pathFor(`${id}.md`));
+            file.create(Gio.FileCreateFlags.PRIVATE, null).close(null);
+            initNewNote(id);
+            return id;
+        } catch (error) {
+            if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) throw error;
+        }
     }
 }
-export const readNote = id => readFile(notePath(id)) ?? '';
+
+export function readNote(id) {
+    const note = noteFile(id);
+    if (!note) return null;
+    return readText(Gio.File.new_for_path(pathFor(note.filename)));
+}
+
 export function writeNote(id, text) {
-    const currentPath = notePath(id);
-    writeFile(currentPath, text);
+    const note = noteFile(id);
+    if (!note) throw new Error('The note file is no longer in the notes directory.');
+    const currentPath = pathFor(note.filename);
+    const contents = enc.encode(text);
+    if (contents.length > MAX_NOTE_BYTES) throw new Error('Notes must be at most 2 MiB.');
+    writePrivateFile(currentPath, contents);
     if (!text.trim()) return;
 
     const titledPath = pathFor(filenameFor(id, text));
@@ -91,29 +115,30 @@ export function writeNote(id, text) {
     }
 }
 export function deleteNote(id) {
-    try { Gio.File.new_for_path(notePath(id)).delete(null); } catch (_e) { /* gone */ }
+    const note = noteFile(id);
+    if (!note) return;
+    Gio.File.new_for_path(pathFor(note.filename)).delete(null);
     delete index[id];
     saveMeta();
 }
 
-export function importImage(srcPath) {
-    const base = GLib.path_get_basename(srcPath).replace(/[^\w.\- ]/g, '_');
-    const name = `${Date.now().toString(36)}-${base}`;
-    Gio.File.new_for_path(srcPath).copy(
-        Gio.File.new_for_path(GLib.build_filenamev([ATTACH_DIR, name])), Gio.FileCopyFlags.NONE, null, null);
-    return name;
-}
-export function saveTexture(texture) {
-    const name = `${Date.now().toString(36)}-pasted.png`;
-    texture.save_to_png(GLib.build_filenamev([ATTACH_DIR, name]));
+export function saveImage(bytes, basename) {
+    const safeName = basename.replace(/[^\w.\- ]/g, '_').slice(-120);
+    const name = `${GLib.uuid_string_random()}-${safeName}`;
+    writePrivateFile(GLib.build_filenamev([ATTACH_DIR, name]), bytes);
     return name;
 }
 
 export function resolveImage(src) {
-    let s = src;
-    try { s = decodeURIComponent(s); } catch (_e) { /* keep */ }
-    if (/^https?:\/\//.test(s)) return null;
-    if (s.startsWith('file://')) s = Gio.File.new_for_uri(s).get_path();
-    const cands = [s, GLib.build_filenamev([ATTACH_DIR, s]), GLib.build_filenamev([NOTES_DIR, s])];
-    return cands.find(p => p && GLib.file_test(p, GLib.FileTest.IS_REGULAR)) ?? null;
+    let name = src;
+    try { name = decodeURIComponent(src); } catch (_e) { /* a literal percent sign */ }
+    if (!name || name === '.' || name === '..' || /[/:\\\x00-\x1f]/.test(name)) return null;
+    for (const directory of [ATTACH_DIR, NOTES_DIR]) {
+        const file = Gio.File.new_for_path(GLib.build_filenamev([directory, name]));
+        try {
+            privateFileInfo(file);
+            return file;
+        } catch (_e) { /* try the other managed directory */ }
+    }
+    return null;
 }

@@ -2,11 +2,9 @@
 
 ## Compatibility
 
-GNOME Shell 49 and 50 are the standard targets.
+The extension targets GNOME Shell 49 and 50. It uses the desktop session's native Wayland or X11 backend. The GNOME Shell version and distribution determine whether native Wayland notes can be hidden from the taskbar and window switcher.
 
-**Experimental and untested.** You can also enable the extension on [Ubuntu 24.04 LTS (GNOME 46)](https://documentation.ubuntu.com/release-notes/24.04/) and [Ubuntu 24.10 (GNOME 47)](https://documentation.ubuntu.com/release-notes/24.10/). Runtime behavior on both Ubuntu 24 releases is unverified.
-
-The note app uses X11 on Xorg sessions and requires XWayland in Wayland sessions. Both paths let it request that note windows stay out of the taskbar.
+Image attachments and previews require the Gly 2.0 and GlyGtk4 2.0 introspection bindings, glycin loaders, and bubblewrap. On supported Ubuntu releases, install `gir1.2-gly-2`, `gir1.2-glygtk4-2`, `glycin-loaders`, and `bubblewrap`. Notes and text editing work without the image dependencies.
 
 ## Install
 
@@ -43,7 +41,7 @@ printf '%s\n' 'Installed. Log out and back in to load Sticky Notes.'
 INSTALL
 ```
 
-After logging back in, open **Sticky Notes** from the top bar to create a note.
+After logging back in, open **Sticky Notes** from the top bar. Create a note or type its title in **Search notes**. Scroll the list to browse more results, or press Enter in the search field to open the first match.
 
 ## Uninstall
 
@@ -79,4 +77,6 @@ UNINSTALL
 
 ## Note storage
 
-Notes are plain Markdown files in `~/.local/share/sticky-notes/notes/`. When you save a note, its filename uses the heading followed by its stable note ID. Existing ID-only files take the new name on their next save. Images go in `~/.local/share/sticky-notes/attachments/`.
+Notes are plain Markdown files in `~/.local/share/sticky-notes/notes/`. When you save a note, its filename uses the heading followed by its stable note ID. Existing ID-only files take the new name on their next save. Images go in `~/.local/share/sticky-notes/attachments/`. Previews load image filenames from those two directories. Use **Insert image** to copy an image from elsewhere into a note.
+
+Notes can be up to 2 MiB. Image files can be up to 16 MiB and 16 megapixels, with a maximum of 8,192 pixels on either edge.

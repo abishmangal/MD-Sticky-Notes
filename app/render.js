@@ -1,8 +1,8 @@
 import Gtk from 'gi://Gtk?version=4.0';
-import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
 import Pango from 'gi://Pango';
-import {inline, escapeMarkup} from './markdown.js';
+import {inline} from './markdown.js';
+import {loadPreview} from './images.js';
 
 export function openUri(uri) {
     if (/^(https?:|mailto:)/.test(uri)) {
@@ -31,19 +31,28 @@ export function makeTable(b, availW, dark) {
     });
 }
 
-export function makeImage(b, availW, resolveImage) {
-    const path = resolveImage(b.src);
-    const missing = msg => new Gtk.Label({use_markup: true, label: `<i>🖼 ${escapeMarkup(msg)}: ${escapeMarkup(b.src)}</i>`, xalign: 0, halign: Gtk.Align.START});
-    if (!path) return missing('image not found');
-    try {
-        const tex = Gdk.Texture.new_from_filename(path);
+export function makeImage(b, availW, resolveImage, cancellable, refresh) {
+    const file = resolveImage(b.src);
+    const box = new Gtk.Box({halign: Gtk.Align.START});
+    const status = new Gtk.Label({xalign: 0, ellipsize: Pango.EllipsizeMode.END, max_width_chars: 34});
+    status.set_label(file ? 'Loading image…' : 'Image not found in notes or attachments');
+    box.append(status);
+    if (!file) return box;
+
+    loadPreview(file, cancellable).then(tex => {
+        if (cancellable.is_cancelled()) return;
         const ow = tex.get_width(), oh = tex.get_height();
         const w = Math.max(1, Math.min(b.width || ow, ow, availW));
         const pic = Gtk.Picture.new_for_paintable(tex);
         pic.set_size_request(w, Math.round(oh * w / ow));
-        pic.set_halign(Gtk.Align.START);
-        return pic;
-    } catch (_e) {
-        return missing('cannot load');
-    }
+        box.remove(status);
+        box.append(pic);
+    }).catch(error => {
+        if (cancellable.is_cancelled()) return;
+        status.set_label('Could not load image');
+        status.set_tooltip_text(error.message);
+    }).finally(() => {
+        if (!cancellable.is_cancelled()) refresh();
+    });
+    return box;
 }

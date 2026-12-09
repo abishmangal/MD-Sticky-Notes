@@ -2,6 +2,7 @@
 // markers are hidden on lines/spans the cursor isn't in, and tables/images/rules/bullets/
 // checkboxes are drawn as overlay widgets.
 import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 import Gdk from 'gi://Gdk?version=4.0';
 import Pango from 'gi://Pango';
@@ -34,15 +35,15 @@ export class LiveEditor {
         this.links = new Map();
         this._dyn = new Map();
         // GtkTextView has no working public API to remove overlays, so widgets are hidden and reused
-        this._pool = {check: [], label: []};
+        this._pool = {check: [], label: [], block: []};
         this._blocks = new Map();
         this._pending = 0;
         this._settle = 0;
         this._lastW = -1;
         this._makeTags();
-        this.buf.connect('changed', () => this.schedule());
-        this.buf.connect('notify::cursor-position', () => this.schedule());
-        view.add_tick_callback(() => {
+        this._changedId = this.buf.connect('changed', () => this.schedule());
+        this._cursorId = this.buf.connect('notify::cursor-position', () => this.schedule());
+        this._tickId = view.add_tick_callback(() => {
             if (view.get_width() !== this._lastW && view.get_width() > 0) this.schedule();
             this._position(); // cheap: only moves overlays whose coordinates changed (layout validates lazily)
             return GLib.SOURCE_CONTINUE;
@@ -55,6 +56,14 @@ export class LiveEditor {
         this._pending = GLib.idle_add(GLib.PRIORITY_HIGH_IDLE, () => {
             this._pending = 0; this.refresh(); return GLib.SOURCE_REMOVE;
         });
+    }
+
+    dispose() {
+        for (const {request} of this._blocks.values()) request?.cancel();
+        if (this._pending) GLib.source_remove(this._pending);
+        this.buf.disconnect(this._changedId);
+        this.buf.disconnect(this._cursorId);
+        this.view.remove_tick_callback(this._tickId);
     }
 
     _makeTags() {
@@ -143,20 +152,30 @@ export class LiveEditor {
         };
         const ctx = {curLine, curOff}, lm = view.get_left_margin();
 
-        const blockWidget = (b, make) => {
-            const key = `${b.type}:${availW}:${lines.slice(b.start, b.end + 1).join('\n')}`;
-            let widget = this._blocks.get(key);
-            if (!widget) {
-                widget = make();
-                view.add_overlay(widget, 0, 0);
-                const click = new Gtk.GestureClick({button: 1});
-                click.connect('pressed', () => {
-                    buf.place_cursor(unwrap(buf.get_iter_at_line(widget._start)));
-                    view.grab_focus();
-                });
-                widget.add_controller(click);
-                this._blocks.set(key, widget);
+        const usedBlocks = new Set();
+        const blockWidget = (b, active, make) => {
+            const key = `${b.type}:${b.start}:${availW}:${lines.slice(b.start, b.end + 1).join('\n')}`;
+            usedBlocks.add(key);
+            if (active) return;
+            let block = this._blocks.get(key);
+            if (!block) {
+                const request = b.type === 'image' ? new Gio.Cancellable() : null;
+                let widget = this._pool.block.pop();
+                if (!widget) {
+                    widget = new Gtk.Box();
+                    view.add_overlay(widget, 0, 0);
+                    const click = new Gtk.GestureClick({button: 1});
+                    click.connect('pressed', () => {
+                        buf.place_cursor(unwrap(buf.get_iter_at_line(widget._start)));
+                        view.grab_focus();
+                    });
+                    widget.add_controller(click);
+                }
+                widget.append(make(request));
+                block = {widget, request};
+                this._blocks.set(key, block);
             }
+            const {widget} = block;
             widget._start = b.start;
             widget.set_visible(true);
             const h = Math.ceil(widget.measure(V, availW)[1]) + 4;
@@ -171,6 +190,7 @@ export class LiveEditor {
             if (n < lines.length - 1 && !lines[n].trim() && n !== curLine) hideLine(n);
         };
 
+        let imagePreviews = 0, blockPreviews = 0;
         for (const b of parseMarkdown(text)) {
             const active = curLine >= b.start && curLine <= b.end;
             switch (b.type) {
@@ -224,10 +244,32 @@ export class LiveEditor {
                     this._spans(lines[l], l, m[0].length, ctx, apply, hide);
                 }
                 break;
-            case 'table': if (!active) blockWidget(b, () => makeTable(b, availW, this._dark)); break;
-            case 'image': if (!active) blockWidget(b, () => makeImage(b, availW, this.resolveImage)); break;
-            case 'hr': if (!active) blockWidget(b, () => new Gtk.Separator({valign: Gtk.Align.CENTER, width_request: availW, halign: Gtk.Align.START})); break;
+            case 'table':
+                if (blockPreviews++ < 100 && b.rows.length <= 100 &&
+                    b.head.length <= 20 && b.rows.every(row => row.length <= 20))
+                    blockWidget(b, active, () => makeTable(b, availW, this._dark));
+                break;
+            case 'image':
+                if (imagePreviews++ < 24) {
+                    blockWidget(b, active, request =>
+                        makeImage(b, availW, this.resolveImage, request, () => this.schedule()));
+                }
+                break;
+            case 'hr':
+                if (blockPreviews++ < 100) {
+                    blockWidget(b, active, () => new Gtk.Separator({
+                        valign: Gtk.Align.CENTER, halign: Gtk.Align.START, width_request: availW,
+                    }));
+                }
+                break;
             }
+        }
+        for (const [key, {widget, request}] of this._blocks) {
+            if (usedBlocks.has(key)) continue;
+            request?.cancel();
+            widget.remove(widget.get_first_child());
+            this._pool.block.push(widget);
+            this._blocks.delete(key);
         }
         this._settle = 8;
     }

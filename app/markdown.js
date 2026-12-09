@@ -9,7 +9,7 @@ export function inline(src, dark = false) {
     const accent = dark ? '#99caff' : '#245994';
     const stash = [];
     const hold = h => `\u0000${stash.push(h) - 1}\u0001`;
-    let s = src;
+    let s = src.replace(/[\u0000\u0001]/g, '\uFFFD');
 
     s = s.replace(/`([^`\n]+)`/g, (_, c) =>
         hold(`<span font_family="monospace" background="#ececec" foreground="#333333">${escapeMarkup(c)}</span>`));
@@ -23,7 +23,7 @@ export function inline(src, dark = false) {
     s = escapeMarkup(s);
 
     s = s.replace(/(https?:\/\/[^\s<>\u0000]+?)(?=[.,;:!?)]*(?:\s|$))/g,
-        (_, u) => `<a href="${u}">${u}</a>`);
+        (_, u) => hold(`<a href="${u.replace(/"/g, '&quot;')}">${u}</a>`));
     s = s.replace(/\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*/g, '<b><i>$1</i></b>');
     s = s.replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, '<b>$1</b>');
     s = s.replace(/__(?=\S)(.+?)(?<=\S)__/g, '<b>$1</b>');
@@ -62,7 +62,7 @@ export function parseMarkdown(text) {
     return parseLines(lines, lines.map((_, i) => i));
 }
 
-function parseLines(lines, nos) {
+function parseLines(lines, nos, depth = 0) {
     const blocks = [];
     let i = 0, m, count = 0, prevI = 0;
     const fin = () => {
@@ -98,8 +98,12 @@ function parseLines(lines, nos) {
                 body.push(lines[i].replace(/^\s*>\s?/, '')); bn.push(nos[i]); i++;
             }
             const c = body[0].match(/^\[!(\w+)\][+-]?\s*(.*)$/);
-            if (c) blocks.push({type: 'callout', kind: c[1].toLowerCase(), title: c[2], children: parseLines(body.slice(1), bn.slice(1))});
-            else blocks.push({type: 'quote', children: parseLines(body, bn)});
+            // The live preview can still display the outer quote at the nesting limit.
+            const children = depth >= 16 ? [] : c
+                ? parseLines(body.slice(1), bn.slice(1), depth + 1)
+                : parseLines(body, bn, depth + 1);
+            if (c) blocks.push({type: 'callout', kind: c[1].toLowerCase(), title: c[2], children});
+            else blocks.push({type: 'quote', children});
             continue;
         }
         if (isTableStart(lines, i)) {

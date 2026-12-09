@@ -1,8 +1,7 @@
 {
   "uuid": "md-sticky-notes@abish",
   "name": "Markdown Sticky Notes",
-  "description": "Desktop sticky notes with optional pinning with Obsidian-style markdown, images, tables and checklists. Ubuntu 24.04 and 24.10 compatibility is experimental and untested.",
-  "shell-version": ["46", "47", "49", "50"],
-  "session-modes": ["user", "unlock-dialog"],
-  "version": 3
+  "description": "Desktop sticky notes with optional pinning, Markdown, images, tables, and checklists. Find notes by title in the top panel. Reads clipboard text and images when you paste into a note. Image previews require the Gly and GlyGtk4 2.0 bindings and sandboxed glycin loaders.",
+  "shell-version": ["49", "50"],
+  "url": "https://github.com/abishmangal/MD-Sticky-Notes"
 }

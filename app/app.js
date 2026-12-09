@@ -1,5 +1,6 @@
 import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 import Gdk from 'gi://Gdk?version=4.0';
 import System from 'system';
@@ -7,11 +8,12 @@ import System from 'system';
 import * as Store from './store.js';
 import {CSS} from './style.js';
 import {NoteWindow} from './note-window.js';
+import {APP_ID} from './note-files.js';
 
 const StickyApp = GObject.registerClass(
 class StickyApp extends Gtk.Application {
     constructor() {
-        super({application_id: 'org.abish.StickyNotes', flags: Gio.ApplicationFlags.HANDLES_COMMAND_LINE});
+        super({application_id: APP_ID, flags: Gio.ApplicationFlags.HANDLES_COMMAND_LINE});
         this._wins = new Map();
     }
 
@@ -29,12 +31,15 @@ class StickyApp extends Gtk.Application {
             for (const window of this._wins.values()) window.dismissOptions();
         });
         this.add_action(dismiss);
+        const shutdown = new Gio.SimpleAction({name: 'shutdown-notes'});
+        shutdown.connect('activate', () => this.shutdownNotes());
+        this.add_action(shutdown);
     }
 
     vfunc_command_line(cmd) {
         const args = cmd.get_arguments().slice(1);
         if (args[0] === '--new') this.createNote();
-        else if (args[0] === '--open' && args[1]) this.openNote(args[1]);
+        else if (args[0] === '--open') return args.length === 2 && this.openNote(args[1]) ? 0 : 1;
         else if (args[0] === '--restore') { for (const id of Store.listIds()) if (Store.getMeta(id).open !== false) this.openNote(id, false); }
         else this.showAll();
         return 0;
@@ -48,24 +53,33 @@ class StickyApp extends Gtk.Application {
                 existing.unminimize();
                 existing.present();
             }
-            return;
+            return true;
         }
-        const meta = Store.getMeta(id);
-        if (meta.open === false) {
-            meta.open = true;
-            Store.saveMeta();
+        try {
+            const text = Store.readNote(id);
+            if (text === null) return false;
+            const meta = Store.getMeta(id);
+            const w = new NoteWindow(this, id, text);
+            if (meta.open === false) {
+                meta.open = true;
+                Store.saveMeta();
+            }
+            this._wins.set(id, w);
+            if (activate) w.present();
+            else w.set_visible(true);
+            return true;
+        } catch (error) {
+            this._showError('Could not open the note', error, activate);
+            return false;
         }
-        const w = new NoteWindow(this, id);
-        this._wins.set(id, w);
-        if (activate) w.present();
-        else w.set_visible(true);
     }
 
     createNote() {
-        const id = Store.newId();
-        Store.writeNote(id, '');
-        Store.initNewNote(id);
-        this.openNote(id);
+        try {
+            this.openNote(Store.createNote());
+        } catch (error) {
+            this._showError('Could not create a note', error, true);
+        }
     }
 
     showAll() {
@@ -94,6 +108,34 @@ class StickyApp extends Gtk.Application {
     }
 
     forget(id) { this._wins.delete(id); }
+
+    _showError(message, error, showDialog) {
+        console.warn(`${message}: ${error.message}`);
+        if (showDialog) {
+            new Gtk.AlertDialog({message, detail: error.message}).show(this.get_active_window());
+        }
+    }
+
+    shutdownNotes() {
+        if (this._shuttingDown) return;
+        this._shuttingDown = true;
+        for (const window of this._wins.values()) window.saveForShutdown();
+        try {
+            if (this._wins.size) Store.saveMeta();
+        } catch (error) {
+            console.warn(`Could not save note preferences: ${error.message}`);
+        }
+        this.quit();
+    }
 });
 
-new StickyApp().run([System.programInvocationName, ...System.programArgs]);
+const app = new StickyApp();
+const {default: platformSignals} = await import('gi://GLibUnix').catch(() => ({default: null}));
+const addSignalWatch = platformSignals?.signal_add ?? GLib.unix_signal_add;
+const terminateId = addSignalWatch(GLib.PRIORITY_DEFAULT, 15, () => {
+    app.shutdownNotes();
+    return GLib.SOURCE_CONTINUE;
+});
+const status = await app.runAsync([System.programInvocationName, ...System.programArgs]);
+GLib.source_remove(terminateId);
+System.exit(status);
