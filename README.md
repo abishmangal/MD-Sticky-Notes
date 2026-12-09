@@ -4,7 +4,9 @@
 
 The extension targets GNOME Shell 49 and 50. It uses the desktop session's native Wayland or X11 backend. The GNOME Shell version and distribution determine whether native Wayland notes can be hidden from the taskbar and window switcher.
 
-Image attachments and previews require the Gly 2.0 and GlyGtk4 2.0 introspection bindings, glycin loaders, and bubblewrap. On supported Ubuntu releases, install `gir1.2-gly-2`, `gir1.2-glygtk4-2`, `glycin-loaders`, and `bubblewrap`. Notes and text editing work without the image dependencies.
+Text notes work without image dependencies. After installing the extension, choose **Set up image support…** in the Sticky Notes panel menu. This checks whether sandboxed image decoding works. If dependencies are missing on Ubuntu, Debian, Fedora, or Arch, choose **Install packages** to let PackageKit install them from your configured repositories. You may be asked to authenticate. Reopen Sticky Notes after installation. Where PackageKit is unavailable, the setup dialog gives the equivalent package-manager command.
+
+Image attachments and previews require the Gly 2.0 and GlyGtk4 2.0 introspection bindings, glycin loaders, and bubblewrap. On supported Ubuntu releases, the packages are `gir1.2-gly-2`, `gir1.2-glygtk4-2`, `glycin-loaders`, and `bubblewrap`.
 
 ## Install
 
@@ -18,11 +20,20 @@ extension_dir="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$uuid
 archive=$(mktemp)
 trap 'rm -- "$archive"' EXIT
 
+if ! command -v gjs >/dev/null || ! gjs -c 'imports.gi.versions.Gtk = "4.0"; void imports.gi.Gtk;'; then
+  printf '%s\n' 'Sticky Notes requires GJS and the GTK 4 introspection bindings. On Ubuntu, install gjs and gir1.2-gtk-4.0.' >&2
+  exit 1
+fi
+
 curl -fsSL https://codeload.github.com/abishmangal/MD-Sticky-Notes/tar.gz/refs/heads/main \
   -o "$archive"
 mkdir -p -- "$extension_dir"
 tar -xzf "$archive" -C "$extension_dir" --strip-components=1 \
   MD-Sticky-Notes-main/{metadata.json,extension.js,LICENSE,README.md,app}
+
+if ! gjs -m "$extension_dir/app/main.js" --check-images; then
+  printf '%s\n' 'For image support, choose Set up image support in the Sticky Notes panel menu after logging back in.'
+fi
 
 gjs -c '
 const {Gio} = imports.gi;

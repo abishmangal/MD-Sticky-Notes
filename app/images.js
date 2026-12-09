@@ -6,6 +6,7 @@ const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_PIXELS = 16 * 1024 * 1024;
 const MAX_PREVIEW_EDGE = 1024;
 const PRIORITY = GLib.PRIORITY_DEFAULT;
+const PROBE_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
 
 Gio._promisify(Gio.File.prototype, 'read_async', 'read_finish');
 Gio._promisify(Gio.InputStream.prototype, 'read_bytes_async', 'read_bytes_finish');
@@ -13,6 +14,14 @@ Gio._promisify(Gio.InputStream.prototype, 'read_bytes_async', 'read_bytes_finish
 const imageLibraries = await Promise.all([import('gi://Gly?version=2'), import('gi://GlyGtk4?version=2')])
     .then(modules => modules.map(module => module.default), () => null);
 let previewQueue = Promise.resolve();
+
+export function imageBindingsAvailable() {
+    return imageLibraries !== null;
+}
+
+export async function probeImageDecoder() {
+    await decodeImage(GLib.base64_decode(PROBE_PNG), null);
+}
 
 export function loadPreview(file, cancellable) {
     // Limit the memory and subprocesses needed when several notes open at once.
@@ -61,6 +70,7 @@ export async function readImageFile(file, cancellable) {
 
 export async function decodeImage(data, cancellable) {
     if (!imageLibraries) throw new Error('Install the Gly and GlyGtk4 2.0 bindings to load images.');
+    if (!GLib.find_program_in_path('bwrap')) throw new Error('Install bubblewrap to load images.');
     const [Gly, GlyGtk4] = imageLibraries;
     const loader = Gly.Loader.new_for_bytes(new GLib.Bytes(data));
     loader.set_sandbox_selector(Gly.SandboxSelector.BWRAP);

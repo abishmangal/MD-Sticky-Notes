@@ -8,7 +8,7 @@ import Pango from 'gi://Pango';
 import * as Store from './store.js';
 import {LiveEditor} from './live.js';
 import {titleOf} from './note-files.js';
-import {decodeImage, readImageFile, readImageStream} from './images.js';
+import {decodeImage, imageBindingsAvailable, readImageFile, readImageStream} from './images.js';
 
 let GdkX11 = null;
 try { GdkX11 = (await import('gi://GdkX11?version=4.0')).default; } catch (_e) { /* Wayland-only setup */ }
@@ -385,6 +385,7 @@ class NoteWindow extends Gtk.ApplicationWindow {
             const imageTypes = CLIPBOARD_IMAGES.filter(mime => formats.contain_mime_type(mime));
             if (!imageTypes.length || formats.contain_gtype(GObject.TYPE_STRING)) return;
             GObject.signal_stop_emission_by_name(this._view, 'paste-clipboard');
+            if (!this._canAttachImage()) return;
             cb.read_async(imageTypes, GLib.PRIORITY_DEFAULT, this._imageRequests, (_clipboard, result) => {
                 try {
                     const [stream, mime] = cb.read_finish(result);
@@ -398,6 +399,7 @@ class NoteWindow extends Gtk.ApplicationWindow {
         const drop = Gtk.DropTarget.new(Gio.File.$gtype, Gdk.DragAction.COPY);
         drop.connect('drop', (_t, file) => {
             if (!file.is_native()) return false;
+            if (!this._canAttachImage()) return false;
             this._attachImage(readImageFile(file, this._imageRequests), file.get_basename());
             return true;
         });
@@ -488,6 +490,7 @@ class NoteWindow extends Gtk.ApplicationWindow {
     }
 
     _pickImage() {
+        if (!this._canAttachImage()) return;
         const filter = new Gtk.FileFilter();
         filter.set_name('Images');
         filter.add_mime_type('image/*');
@@ -499,6 +502,12 @@ class NoteWindow extends Gtk.ApplicationWindow {
                 if (f) this._attachImage(readImageFile(f, this._imageRequests), f.get_basename());
             } catch (_e) { /* cancelled */ }
         });
+    }
+
+    _canAttachImage() {
+        if (imageBindingsAvailable() && GLib.find_program_in_path('bwrap')) return true;
+        this._app.setupImages();
+        return false;
     }
 
     _onEnter() {

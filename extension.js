@@ -87,6 +87,7 @@ class StickyIndicator extends PanelMenu.Button {
         this.menu.addMenuItem(this._list);
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         add('Open notes folder', () => Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(NOTES_DIR).get_uri(), null));
+        add('Set up image support…', () => this._ext.launch(['--setup-images']));
 
         this._search.clutter_text.connect('text-changed', () => this._filterNotes());
         this._search.clutter_text.connect('activate', () => {

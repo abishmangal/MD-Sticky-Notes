@@ -9,6 +9,8 @@ import * as Store from './store.js';
 import {CSS} from './style.js';
 import {NoteWindow} from './note-window.js';
 import {APP_ID} from './note-files.js';
+import {checkImageSupport, imagePackageSetup, installImageDependencies} from './dependencies.js';
+import {imageBindingsAvailable} from './images.js';
 
 const StickyApp = GObject.registerClass(
 class StickyApp extends Gtk.Application {
@@ -40,6 +42,7 @@ class StickyApp extends Gtk.Application {
         const args = cmd.get_arguments().slice(1);
         if (args[0] === '--new') this.createNote();
         else if (args[0] === '--open') return args.length === 2 && this.openNote(args[1]) ? 0 : 1;
+        else if (args[0] === '--setup-images') this.setupImages();
         else if (args[0] === '--restore') { for (const id of Store.listIds()) if (Store.getMeta(id).open !== false) this.openNote(id, false); }
         else this.showAll();
         return 0;
@@ -109,6 +112,83 @@ class StickyApp extends Gtk.Application {
 
     forget(id) { this._wins.delete(id); }
 
+    async setupImages() {
+        if (this._setupRequest) return;
+        const request = new Gio.Cancellable();
+        this._setupRequest = request;
+        this.hold();
+        const {command, packages} = imagePackageSetup();
+        try {
+            const check = await checkImageSupport(request);
+            if (check.ready) {
+                const detail = imageBindingsAvailable()
+                    ? 'Sticky Notes can decode images in a sandbox.'
+                    : 'Close and reopen Sticky Notes to load the installed packages.';
+                await this._setupDialog('Image dependencies are installed', detail, request);
+                return;
+            }
+
+            if (!packages.length) {
+                await this._setupDialog('Image support needs additional packages',
+                    'Install the Gly and GlyGtk4 2.0 bindings, glycin loaders, and bubblewrap using your package manager.',
+                    request);
+                return;
+            }
+            const prompt = new Gtk.AlertDialog({
+                message: 'Set up image support?',
+                detail: `The system package manager will check and install the missing packages. You may be asked to authenticate.\n\n${packages.join(', ')}`,
+                buttons: ['Cancel', 'Install packages'],
+                cancel_button: 0,
+                default_button: 0,
+            });
+            const choice = await this._chooseSetup(prompt, request);
+            if (choice !== 1) return;
+
+            const progress = new Gtk.AlertDialog({
+                message: 'Setting up image support…',
+                detail: 'Follow any authentication prompt from the system package manager.',
+                buttons: ['Cancel'],
+                cancel_button: 0,
+            });
+            const progressRequest = new Gio.Cancellable();
+            this._chooseSetup(progress, progressRequest).then(() => {
+                if (!progressRequest.is_cancelled()) request.cancel();
+            });
+            try {
+                await installImageDependencies(packages, request);
+            } finally {
+                progressRequest.cancel();
+            }
+            const after = await checkImageSupport(request);
+            if (!after.ready) throw new Error(after.detail || 'The sandboxed image decoder is still unavailable.');
+            await this._setupDialog('Image support installed',
+                'Close and reopen Sticky Notes to load the new packages.', request);
+        } catch (error) {
+            if (!request.is_cancelled()) {
+                const message = command
+                    ? `To install the packages from a terminal, run:\n${command} ${packages.join(' ')}`
+                    : 'Check that your system package manager supports these packages.';
+                await this._setupDialog('Could not set up image support',
+                    `${error.message}\n\n${message}`, request);
+            }
+        } finally {
+            this._setupRequest = null;
+            this.release();
+        }
+    }
+
+    _setupDialog(message, detail, cancellable) {
+        return this._chooseSetup(new Gtk.AlertDialog({message, detail, buttons: ['Close']}), cancellable);
+    }
+
+    _chooseSetup(dialog, cancellable) {
+        return new Promise(resolve => {
+            dialog.choose(this.get_active_window(), cancellable, (_dialog, result) => {
+                try { resolve(dialog.choose_finish(result)); } catch (_error) { resolve(-1); }
+            });
+        });
+    }
+
     _showError(message, error, showDialog) {
         console.warn(`${message}: ${error.message}`);
         if (showDialog) {
@@ -119,6 +199,7 @@ class StickyApp extends Gtk.Application {
     shutdownNotes() {
         if (this._shuttingDown) return;
         this._shuttingDown = true;
+        this._setupRequest?.cancel();
         for (const window of this._wins.values()) window.saveForShutdown();
         try {
             if (this._wins.size) Store.saveMeta();
