@@ -7,6 +7,7 @@ import {
 
 const APPEARANCE = GLib.build_filenamev([DATA_DIR, 'appearance.json']);
 const INDEX = GLib.build_filenamev([DATA_DIR, 'index.json']);
+const THEME_SCHEMA = 'org.gnome.shell.extensions.md-sticky-notes';
 
 export const COLORS = {
     white: ['#ffffff', '#ececec'],
@@ -38,9 +39,45 @@ function readRecord(path) {
 const writeFile = (path, text) => writePrivateFile(path, enc.encode(text));
 const index = readRecord(INDEX);
 const appearance = readRecord(APPEARANCE);
+let themeSettings = null;
+
+export function initializeThemeSettings() {
+    const schemas = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_child('schemas');
+    let source = Gio.SettingsSchemaSource.get_default();
+    try {
+        if (schemas.get_child('gschemas.compiled').query_exists(null))
+            source = Gio.SettingsSchemaSource.new_from_directory(schemas.get_path(), source, false);
+        const schema = source?.lookup(THEME_SCHEMA, true);
+        if (!schema) return null;
+
+        const settings = new Gio.Settings({settings_schema: schema});
+        const {theme: legacyTheme, ...remainingAppearance} = appearance;
+        if (!settings.get_user_value('theme') && ['system', 'light', 'dark'].includes(legacyTheme)) {
+            if (!settings.set_string('theme', legacyTheme)) return null;
+            Gio.Settings.sync();
+        }
+        themeSettings = settings;
+        if (Object.hasOwn(appearance, 'theme')) {
+            writeFile(APPEARANCE, JSON.stringify(remainingAppearance));
+            delete appearance.theme;
+        }
+    } catch (error) {
+        console.warn(`Could not initialize Sticky Notes theme settings: ${error.message}`);
+    }
+    return themeSettings;
+}
 
 export function getTheme() {
-    return ['light', 'dark'].includes(appearance.theme) ? appearance.theme : 'system';
+    const theme = themeSettings?.get_string('theme') ?? appearance.theme;
+    return ['light', 'dark'].includes(theme) ? theme : 'system';
+}
+
+export function setTheme(theme) {
+    if (themeSettings) {
+        if (!themeSettings.set_string('theme', theme)) throw new Error('Could not save the Sticky Notes theme.');
+    } else {
+        saveAppearance({theme});
+    }
 }
 
 export function saveAppearance(changes) {

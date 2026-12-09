@@ -29,7 +29,8 @@ curl -fsSL https://codeload.github.com/abishmangal/MD-Sticky-Notes/tar.gz/refs/h
   -o "$archive"
 mkdir -p -- "$extension_dir"
 tar -xzf "$archive" -C "$extension_dir" --strip-components=1 \
-  MD-Sticky-Notes-main/{metadata.json,extension.js,LICENSE,README.md,app}
+  MD-Sticky-Notes-main/{metadata.json,extension.js,LICENSE,README.md,app,schemas}
+glib-compile-schemas --strict "$extension_dir/schemas"
 
 if ! gjs -m "$extension_dir/app/main.js" --check-images; then
   printf '%s\n' 'For image support, choose Set up image support in the Sticky Notes panel menu after logging back in.'

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.md-sticky-notes" path="/org/gnome/shell/extensions/md-sticky-notes/">
+    <key name="theme" type="s">
+      <choices>
+        <choice value="system"/>
+        <choice value="light"/>
+        <choice value="dark"/>
+      </choices>
+      <default>'system'</default>
+      <summary>Sticky Notes theme</summary>
+      <description>Follow the desktop color scheme or use a light or dark theme for Sticky Notes.</description>
+    </key>
+  </schema>
+</schemalist>

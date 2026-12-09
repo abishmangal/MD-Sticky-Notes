@@ -28,6 +28,8 @@ class StickyApp extends Gtk.Application {
         this._desktopSettings.connect('changed::color-scheme', () => {
             if (Store.getTheme() === 'system') this._applyTheme();
         });
+        const themeSettings = Store.initializeThemeSettings();
+        themeSettings?.connect('changed::theme', () => this._applyTheme());
         const dismiss = new Gio.SimpleAction({name: 'dismiss-options'});
         dismiss.connect('activate', () => {
             for (const window of this._wins.values()) window.dismissOptions();
@@ -95,7 +97,7 @@ class StickyApp extends Gtk.Application {
     }
 
     setTheme(theme) {
-        Store.saveAppearance({theme});
+        Store.setTheme(theme);
         this._applyTheme();
     }
 

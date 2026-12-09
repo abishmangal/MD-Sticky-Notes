@@ -89,17 +89,34 @@ class StickyIndicator extends PanelMenu.Button {
         add('Open notes folder', () => Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(NOTES_DIR).get_uri(), null));
         add('Set up image support…', () => this._ext.launch(['--setup-images']));
 
-        this._search.clutter_text.connect('text-changed', () => this._filterNotes());
-        this._search.clutter_text.connect('activate', () => {
-            const first = this._rows.find(({item}) => item.visible);
-            if (first) {
-                this.menu.close();
-                this._ext.launch(['--open', first.id]);
-            }
-        });
-        this.menu.connect('open-state-changed', (_menu, open) => {
+        this._search.clutter_text.connectObject(
+            'text-changed', () => this._filterNotes(),
+            'activate', () => {
+                const first = this._rows.find(({item}) => item.visible);
+                if (first) {
+                    this.menu.close();
+                    this._ext.launch(['--open', first.id]);
+                }
+            },
+            this);
+        this._menuOpenId = this.menu.connect('open-state-changed', (_menu, open) => {
             if (open) this._loadNotes();
         });
+    }
+
+    _onDestroy() {
+        this.menu.disconnect(this._menuOpenId);
+        this._menuOpenId = 0;
+        this._search.clutter_text.disconnectObject(this);
+        this._empty?.destroy();
+        this._empty = null;
+        this._list.destroy();
+        this._list = null;
+        this._search.destroy();
+        this._search = null;
+        this._rows = null;
+        this._ext = null;
+        super._onDestroy();
     }
 
     _loadNotes() {
@@ -152,6 +169,9 @@ export default class StickyNotesExtension extends Extension {
         this._appOwner = null;
         this._appPid = 0;
         this._saveTimer = 0;
+        this._restoreId = 0;
+        this._restoreSettleId = 0;
+        this._restackIdle = 0;
         this._restoring = false;
 
         this._indicator = new Indicator(this);
@@ -204,11 +224,19 @@ export default class StickyNotesExtension extends Extension {
                 win.show_in_window_list?.();
         }
         this._handlers = null;
-        if (this._saveTimer) this._savePositions();
-        for (const k of ['_saveTimer', '_startId', '_restoreId', '_restackIdle']) {
-            if (this[k]) GLib.source_remove(this[k]);
-            this[k] = 0;
+        if (this._saveTimer) {
+            GLib.Source.remove(this._saveTimer);
+            this._saveTimer = 0;
+            this._savePositions();
         }
+        if (this._startId) GLib.Source.remove(this._startId);
+        this._startId = 0;
+        if (this._restoreId) GLib.Source.remove(this._restoreId);
+        this._restoreId = 0;
+        if (this._restoreSettleId) GLib.Source.remove(this._restoreSettleId);
+        this._restoreSettleId = 0;
+        if (this._restackIdle) GLib.Source.remove(this._restackIdle);
+        this._restackIdle = 0;
         this._indicator?.destroy();
         this._indicator = null;
         this._positions = null;
@@ -271,11 +299,16 @@ export default class StickyNotesExtension extends Extension {
             // don't let the compositor's initial placement overwrite the saved position
             this._restoring = true;
             win.move_frame(true, pos.x, pos.y);
-            if (this._restoreId) GLib.source_remove(this._restoreId);
+            if (this._restoreId) GLib.Source.remove(this._restoreId);
+            if (this._restoreSettleId) GLib.Source.remove(this._restoreSettleId);
+            this._restoreSettleId = 0;
             this._restoreId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
+                this._restoreId = 0;
                 if (this._handlers.has(win)) win.move_frame(true, pos.x, pos.y);
-                this._restoreId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 600, () => {
-                    this._restoring = false; this._restoreId = 0; return GLib.SOURCE_REMOVE;
+                this._restoreSettleId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 600, () => {
+                    this._restoreSettleId = 0;
+                    this._restoring = false;
+                    return GLib.SOURCE_REMOVE;
                 });
                 return GLib.SOURCE_REMOVE;
             });
@@ -341,7 +374,7 @@ export default class StickyNotesExtension extends Extension {
         if (!id) return;
         const {x, y} = win.get_frame_rect();
         this._positions[id] = {x, y};
-        if (this._saveTimer) GLib.source_remove(this._saveTimer);
+        if (this._saveTimer) GLib.Source.remove(this._saveTimer);
         this._saveTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 600, () => {
             this._saveTimer = 0;
             this._savePositions();
