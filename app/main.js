@@ -17,4 +17,5 @@ if (System.programArgs[0] === '--check-images') {
 GLib.unsetenv('DESKTOP_STARTUP_ID');
 GLib.unsetenv('XDG_ACTIVATION_TOKEN');
 
-await import('./app.js');
+const {run} = await import('./app.js');
+System.exit(await run());

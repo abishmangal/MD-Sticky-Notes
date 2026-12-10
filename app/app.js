@@ -42,6 +42,10 @@ class StickyApp extends Gtk.Application {
 
     vfunc_command_line(cmd) {
         const args = cmd.get_arguments().slice(1);
+        if (args[0]?.startsWith('--open=')) {
+            const id = args[0].slice('--open='.length);
+            return args.length === 1 && id && this.openNote(id) ? 0 : 1;
+        }
         if (args[0] === '--new') this.createNote();
         else if (args[0] === '--open') return args.length === 2 && this.openNote(args[1]) ? 0 : 1;
         else if (args[0] === '--setup-images') this.setupImages();
@@ -212,13 +216,17 @@ class StickyApp extends Gtk.Application {
     }
 });
 
-const app = new StickyApp();
-const {default: platformSignals} = await import('gi://GLibUnix').catch(() => ({default: null}));
-const addSignalWatch = platformSignals?.signal_add ?? GLib.unix_signal_add;
-const terminateId = addSignalWatch(GLib.PRIORITY_DEFAULT, 15, () => {
-    app.shutdownNotes();
-    return GLib.SOURCE_CONTINUE;
-});
-const status = await app.runAsync([System.programInvocationName, ...System.programArgs]);
-GLib.source_remove(terminateId);
-System.exit(status);
+export async function run() {
+    const app = new StickyApp();
+    const {default: platformSignals} = await import('gi://GLibUnix').catch(() => ({default: null}));
+    const addSignalWatch = platformSignals?.signal_add ?? GLib.unix_signal_add;
+    const terminateId = addSignalWatch(GLib.PRIORITY_DEFAULT, 15, () => {
+        app.shutdownNotes();
+        return GLib.SOURCE_CONTINUE;
+    });
+    try {
+        return await app.runAsync([System.programInvocationName, ...System.programArgs]);
+    } finally {
+        GLib.Source.remove(terminateId);
+    }
+}

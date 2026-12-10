@@ -68,8 +68,8 @@ class StickyIndicator extends PanelMenu.Button {
             item.connect('activate', fn);
             this.menu.addMenuItem(item);
         };
-        add('New note', () => this._ext.launch(['--new']));
-        add('Show all notes', () => this._ext.launch([]));
+        add('New note', () => this._ext.launch('new'));
+        add('Show all notes', () => this._ext.launch('show-all'));
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
         const searchRow = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
@@ -87,7 +87,7 @@ class StickyIndicator extends PanelMenu.Button {
         this.menu.addMenuItem(this._list);
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         add('Open notes folder', () => Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(NOTES_DIR).get_uri(), null));
-        add('Set up image support…', () => this._ext.launch(['--setup-images']));
+        add('Set up image support…', () => this._ext.launch('setup-images'));
 
         this._search.clutter_text.connectObject(
             'text-changed', () => this._filterNotes(),
@@ -95,7 +95,7 @@ class StickyIndicator extends PanelMenu.Button {
                 const first = this._rows.find(({item}) => item.visible);
                 if (first) {
                     this.menu.close();
-                    this._ext.launch(['--open', first.id]);
+                    this._ext.launch('open', first.id);
                 }
             },
             this);
@@ -104,11 +104,11 @@ class StickyIndicator extends PanelMenu.Button {
         });
     }
 
-    _onDestroy() {
+    destroy() {
         this.menu.disconnect(this._menuOpenId);
         this._menuOpenId = 0;
         this._search.clutter_text.disconnectObject(this);
-        this._empty?.destroy();
+        if (this._empty) this._empty.destroy();
         this._empty = null;
         this._list.destroy();
         this._list = null;
@@ -116,7 +116,7 @@ class StickyIndicator extends PanelMenu.Button {
         this._search = null;
         this._rows = null;
         this._ext = null;
-        super._onDestroy();
+        super.destroy();
     }
 
     _loadNotes() {
@@ -128,7 +128,7 @@ class StickyIndicator extends PanelMenu.Button {
             const title = noteTitle(filename);
             const item = new PopupMenu.PopupMenuItem(title.slice(0, 240));
             item.label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            item.connect('activate', () => this._ext.launch(['--open', id]));
+            item.connect('activate', () => this._ext.launch('open', id));
             item.connect('key-focus-in', () => this._list.scrollTo(item));
             this._list.addMenuItem(item);
             this._rows.push({id, title: title.normalize().toLowerCase(), item});
@@ -197,7 +197,7 @@ export default class StickyNotesExtension extends Extension {
         // bring back the notes that were open (after login / enabling)
         this._startId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 3, () => {
             this._startId = 0;
-            if (!Main.sessionMode.isLocked && listNotes().length) this.launch(['--restore']);
+            if (!Main.sessionMode.isLocked && listNotes().length) this.launch('restore');
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -220,7 +220,8 @@ export default class StickyNotesExtension extends Extension {
         this._loginManager = null;
         for (const [win, ids] of this._handlers) {
             for (const id of ids) win.disconnect(id);
-            if (win.get_client_type() === Meta.WindowClientType.WAYLAND)
+            // Restoring the window list during lock can add clones to a destroyed overview.
+            if (!Main.sessionMode.isLocked && win.get_client_type() === Meta.WindowClientType.WAYLAND)
                 win.show_in_window_list?.();
         }
         this._handlers = null;
@@ -242,11 +243,12 @@ export default class StickyNotesExtension extends Extension {
         this._positions = null;
     }
 
-    launch(args) {
+    launch(action, id = '') {
         if (Main.sessionMode.isLocked || !this._processes) return;
         try {
-            const argv = ['/usr/bin/gjs', '-m', GLib.build_filenamev([this.path, 'app', 'main.js']), ...args];
-            const process = Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
+            const process = Gio.Subprocess.new(
+                ['gjs', '-m', `${this.path}/app/main.js`, `--${action}${id ? `=${id}` : ''}`],
+                Gio.SubprocessFlags.NONE);
             const processes = this._processes;
             processes.add(process);
             process.wait_async(null, (_process, result) => {
