@@ -1,5 +1,3 @@
-// Pure markdown parser (no GTK) -> block list + Pango-markup inline renderer.
-
 export function escapeMarkup(s) {
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -36,10 +34,11 @@ export function inline(src, dark = false) {
     return s.replace(/\u0000(\d+)\u0001/g, (_, i) => stash[+i]);
 }
 
-const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+-]*)\s*$/;
+const FENCE = /^\s*(`{3,}|~{3,})\s*[\w+-]*\s*$/;
 const HEAD = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
 const HR = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
-const LIST = /^(\s*)([-*+]|\d+[.)])\s+(?:\[([ xX])\]\s+)?(.*)$/;
+export const LIST_PREFIX = /^(\s*)([-*+]|\d+[.)])(\s+)(?:\[([ xX])\](\s+|$))?/;
+export const HEADING_PREFIX = /^#{1,6}\s+/;
 const IMG_WIKI = /^\s*!\[\[([^\]|]+)(?:\|(\d+))?\]\]\s*$/;
 const IMG_MD = /^\s*!\[([^\]]*)\]\(([^)]+)\)\s*$/;
 const TSEP = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/;
@@ -53,94 +52,74 @@ function isTableStart(lines, i) {
 }
 function isBlockStart(lines, i) {
     const l = lines[i];
-    return FENCE.test(l) || HEAD.test(l) || HR.test(l) || LIST.test(l) ||
+    return FENCE.test(l) || HEAD.test(l) || HR.test(l) || LIST_PREFIX.test(l) ||
         IMG_WIKI.test(l) || IMG_MD.test(l) || QUOTE.test(l) || isTableStart(lines, i);
 }
 
 export function parseMarkdown(text) {
     const lines = text.replace(/\r/g, '').split('\n');
-    return parseLines(lines, lines.map((_, i) => i));
-}
-
-function parseLines(lines, nos, depth = 0) {
     const blocks = [];
-    let i = 0, m, count = 0, prevI = 0;
-    const fin = () => {
-        if (blocks.length > count) {
-            const b = blocks[blocks.length - 1];
-            b.start = nos[prevI]; b.end = nos[Math.min(i, lines.length) - 1];
-            count = blocks.length;
-        }
-    };
+    let i = 0;
+    const add = (start, block) => blocks.push({...block, start, end: Math.min(i, lines.length) - 1});
     while (i < lines.length) {
-        fin(); prevI = i;
-        const line = lines[i];
-        if (/^\s*$/.test(line)) { i++; continue; }
+        const start = i;
+        const line = lines[i++];
+        if (!line.trim()) continue;
+        let match;
 
-        if ((m = line.match(FENCE))) {
-            const fence = m[1][0], lang = m[2];
-            const body = [];
-            i++;
-            while (i < lines.length && !new RegExp(`^\\s*${fence}{3,}\\s*$`).test(lines[i])) body.push(lines[i++]);
+        if ((match = line.match(FENCE))) {
+            const closingFence = new RegExp(`^\\s*${match[1][0]}{3,}\\s*$`);
+            while (i < lines.length && !closingFence.test(lines[i])) i++;
             const closed = i < lines.length;
-            i++;
-            blocks.push({type: 'code', lang, closed, text: body.join('\n')});
+            if (closed) i++;
+            add(start, {type: 'code', closed});
             continue;
         }
-        if ((m = line.match(HEAD))) {
-            blocks.push({type: 'heading', level: m[1].length, text: m[2]});
-            i++; continue;
+        if ((match = line.match(HEAD))) {
+            add(start, {type: 'heading', level: match[1].length});
+            continue;
         }
-        if (HR.test(line)) { blocks.push({type: 'hr'}); i++; continue; }
+        if (HR.test(line)) {
+            add(start, {type: 'hr'});
+            continue;
+        }
         if (QUOTE.test(line)) {
-            const body = [], bn = [];
-            while (i < lines.length && QUOTE.test(lines[i])) {
-                body.push(lines[i].replace(/^\s*>\s?/, '')); bn.push(nos[i]); i++;
-            }
-            const c = body[0].match(/^\[!(\w+)\][+-]?\s*(.*)$/);
-            // The live preview can still display the outer quote at the nesting limit.
-            const children = depth >= 16 ? [] : c
-                ? parseLines(body.slice(1), bn.slice(1), depth + 1)
-                : parseLines(body, bn, depth + 1);
-            if (c) blocks.push({type: 'callout', kind: c[1].toLowerCase(), title: c[2], children});
-            else blocks.push({type: 'quote', children});
+            const callout = /^\s*>\s?\[!\w+\]/.test(line);
+            while (i < lines.length && QUOTE.test(lines[i])) i++;
+            add(start, {type: callout ? 'callout' : 'quote'});
             continue;
         }
-        if (isTableStart(lines, i)) {
+        if (isTableStart(lines, start)) {
             const head = splitRow(line);
-            const aligns = splitRow(lines[i + 1]).map(c => c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : 'left');
+            const aligns = splitRow(lines[i]).map(c => c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : 'left');
             const rows = [];
-            i += 2;
+            i++;
             while (i < lines.length && lines[i].includes('|') && !/^\s*$/.test(lines[i])) rows.push(splitRow(lines[i++]));
-            blocks.push({type: 'table', head, aligns, rows});
+            add(start, {type: 'table', head, aligns, rows});
             continue;
         }
-        if ((m = line.match(IMG_WIKI))) {
-            blocks.push({type: 'image', src: m[1].trim(), alt: m[1], width: m[2] ? +m[2] : 0});
-            i++; continue;
+        if ((match = line.match(IMG_WIKI))) {
+            add(start, {type: 'image', src: match[1].trim(), width: Number(match[2] ?? 0)});
+            continue;
         }
-        if ((m = line.match(IMG_MD))) {
-            let alt = m[1], width = 0;
-            const w = alt.match(/\|(\d+)$/);
-            if (w) { width = +w[1]; alt = alt.slice(0, w.index); }
-            blocks.push({type: 'image', src: m[2].trim().replace(/\s+".*"$/, ''), alt, width});
-            i++; continue;
+        if ((match = line.match(IMG_MD))) {
+            const width = Number(match[1].match(/\|(\d+)$/)?.[1] ?? 0);
+            add(start, {type: 'image', src: match[2].trim().replace(/\s+".*"$/, ''), width});
+            continue;
         }
-        if ((m = line.match(LIST))) {
-            const ind = m[1].replace(/\t/g, '    ').length;
-            blocks.push({
-                type: 'item', indent: Math.min(6, Math.floor(ind / 2)),
-                ordered: /\d/.test(m[2]), marker: m[2],
-                task: m[3] === undefined ? null : m[3] !== ' ',
-                text: m[4], line: nos[i],
+        if ((match = line.match(LIST_PREFIX))) {
+            const indent = match[1].replace(/\t/g, '    ').length;
+            // The preview recognizes a task marker only when followed by whitespace.
+            const task = match[5] ? match[4] !== ' ' : null;
+            add(start, {
+                type: 'item', indent: Math.min(6, Math.floor(indent / 2)),
+                ordered: /\d/.test(match[2]), marker: match[2], task,
+                prefixLength: match[0].length - (match[4] !== undefined && !match[5] ? 3 : 0),
             });
-            i++; continue;
+            continue;
         }
-        const para = [line];
-        i++;
-        while (i < lines.length && !/^\s*$/.test(lines[i]) && !isBlockStart(lines, i)) para.push(lines[i++]);
-        blocks.push({type: 'paragraph', text: para.join('\n')});
+        while (i < lines.length && lines[i].trim() && !isBlockStart(lines, i)) i++;
+        add(start, {type: 'paragraph'});
     }
-    fin();
     return blocks;
 }

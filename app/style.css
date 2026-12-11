@@ -1,6 +1,3 @@
-import {COLORS} from './store.js';
-
-let css = `
 window.sticky headerbar { box-shadow: none; border: none; min-height: 30px; padding: 0 4px; color: inherit; }
 window.sticky headerbar button { min-height: 22px; min-width: 22px; padding: 2px 6px; }
 window.sticky button { color: inherit; }
@@ -43,18 +40,31 @@ window.sticky .note-widget {
 }
 window.sticky .note-widget button { border-radius: 14px; }
 window.sticky .widget-heading { font-weight: bold; font-size: 1.1em; }
-`;
 
-for (const [name, [bg, bar]] of Object.entries(COLORS)) {
-    css += `window.sticky.${name} { background: ${bg}; color: #2b2b2b; }
-window.sticky.${name} headerbar { background: ${bar}; }
-window.sticky.dark.${name} { background: mix(#16171c, ${bg}, 0.15); color: #f5f5f5; }
-window.sticky.dark.${name} headerbar { background: mix(#16171c, ${bar}, 0.23); }
-window.sticky.${name}.collapsed { background: transparent; }
-window.sticky.${name} .note-widget { background: ${bg}; }
-window.sticky.dark.${name} .note-widget { background: mix(#16171c, ${bg}, 0.15); }
-window.sticky .swatch.${name} { background: ${bg}; }
-window.sticky.dark .swatch.${name} { background: mix(#16171c, ${bg}, 0.15); }
-`;
-}
-export const CSS = css;
+window.sticky.white, window.sticky .swatch.white { --note-bg: #ffffff; --note-bar: #ececec; }
+
+window.sticky.yellow, window.sticky .swatch.yellow { --note-bg: #fff4a3; --note-bar: #f4e079; }
+
+window.sticky.green, window.sticky .swatch.green { --note-bg: #d4f5c4; --note-bar: #b3e59b; }
+
+window.sticky.blue, window.sticky .swatch.blue { --note-bg: #cfe8ff; --note-bar: #a6d0f5; }
+
+window.sticky.pink, window.sticky .swatch.pink { --note-bg: #ffd9e6; --note-bar: #f5b3cb; }
+
+window.sticky.purple, window.sticky .swatch.purple { --note-bg: #e6d9ff; --note-bar: #cdb8f5; }
+
+window.sticky.gray, window.sticky .swatch.gray { --note-bg: #e8e8e8; --note-bar: #cfcfcf; }
+
+window.sticky.peach, window.sticky .swatch.peach { --note-bg: #ffdfbf; --note-bar: #f4bf90; }
+
+window.sticky.mint, window.sticky .swatch.mint { --note-bg: #c8f4e8; --note-bar: #9fddcd; }
+
+window.sticky.lavender, window.sticky .swatch.lavender { --note-bg: #dedfff; --note-bar: #babef1; }
+
+window.sticky { background: var(--note-bg); color: #2b2b2b; }
+window.sticky.dark { background: mix(#16171c, var(--note-bg), 0.15); color: #f5f5f5; }
+window.sticky.collapsed { background: transparent; }
+window.sticky headerbar { background: var(--note-bar); }
+window.sticky.dark headerbar { background: mix(#16171c, var(--note-bar), 0.23); }
+window.sticky .note-widget, window.sticky .swatch { background: var(--note-bg); }
+window.sticky.dark .note-widget, window.sticky.dark .swatch { background: mix(#16171c, var(--note-bg), 0.15); }

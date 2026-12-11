@@ -1,186 +1,43 @@
 import Clutter from 'gi://Clutter';
-import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
-import Pango from 'gi://Pango';
-import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
-import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {
-    APP_ID, APP_PATH, NOTES_DIR, POS_FILE, listNoteFiles, prepareStorage, readText, titleOf, writePrivateFile,
+    APP_ID, APP_PATH, NOTES_DIR, POS_FILE, listNoteFiles, prepareStorage, readRecord, writePrivateFile,
 } from './app/note-files.js';
+import {Indicator} from './shell/indicator.js';
 
-const ID_RE = / · ([a-z0-9]{6})(!?)$/;
 const SIGTERM = 15;
-
-function noteTitle(filename) {
-    try {
-        const file = Gio.File.new_for_path(GLib.build_filenamev([NOTES_DIR, filename]));
-        return titleOf(readText(file, 8192, true));
-    } catch (_e) {
-        return filename.slice(0, -3);
-    }
-}
-
-function listNotes() {
-    try {
-        return listNoteFiles(NOTES_DIR);
-    } catch (_e) {
-        return [];
-    }
-}
-
-class NoteList extends PopupMenu.PopupMenuSection {
-    constructor() {
-        super();
-        this.actor = new St.ScrollView({
-            child: this.box,
-            style: 'width: 300px; height: 250px;',
-            hscrollbar_policy: St.PolicyType.NEVER,
-            vscrollbar_policy: St.PolicyType.AUTOMATIC,
-            overlay_scrollbars: false,
-        });
-        this.actor._delegate = this;
-    }
-
-    scrollTo(item) {
-        const adjustment = this.actor.get_vadjustment();
-        const {y1, y2} = item.get_allocation_box();
-        const value = adjustment.get_value();
-        const page = adjustment.get_page_size();
-        if (y1 < value) adjustment.set_value(y1);
-        else if (y2 > value + page) adjustment.set_value(y2 - page);
-    }
-}
-
-const Indicator = GObject.registerClass(
-class StickyIndicator extends PanelMenu.Button {
-    _init(ext) {
-        super._init(0.0, 'Sticky Notes');
-        this._ext = ext;
-        this.add_child(new St.Icon({icon_name: 'document-edit-symbolic', style_class: 'system-status-icon'}));
-        const add = (label, fn) => {
-            const item = new PopupMenu.PopupMenuItem(label);
-            item.connect('activate', fn);
-            this.menu.addMenuItem(item);
-        };
-        add('New note', () => this._ext.launch('new'));
-        add('Show all notes', () => this._ext.launch('show-all'));
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-
-        const searchRow = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
-        this._search = new St.Entry({
-            hint_text: 'Search notes',
-            accessible_name: 'Search notes by title',
-            x_expand: true,
-            can_focus: true,
-        });
-        this._search.set_primary_icon(new St.Icon({icon_name: 'system-search-symbolic', style_class: 'popup-menu-icon'}));
-        searchRow.add_child(this._search);
-        this.menu.addMenuItem(searchRow);
-        this._list = new NoteList();
-        this._rows = [];
-        this.menu.addMenuItem(this._list);
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        add('Open notes folder', () => Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(NOTES_DIR).get_uri(), null));
-        add('Set up image support…', () => this._ext.launch('setup-images'));
-
-        this._search.clutter_text.connectObject(
-            'text-changed', () => this._filterNotes(),
-            'activate', () => {
-                const first = this._rows.find(({item}) => item.visible);
-                if (first) {
-                    this.menu.close();
-                    this._ext.launch('open', first.id);
-                }
-            },
-            this);
-        this._menuOpenId = this.menu.connect('open-state-changed', (_menu, open) => {
-            if (open) this._loadNotes();
-        });
-    }
-
-    destroy() {
-        this.menu.disconnect(this._menuOpenId);
-        this._menuOpenId = 0;
-        this._search.clutter_text.disconnectObject(this);
-        if (this._empty) this._empty.destroy();
-        this._empty = null;
-        this._list.destroy();
-        this._list = null;
-        this._search.destroy();
-        this._search = null;
-        this._rows = null;
-        this._ext = null;
-        super.destroy();
-    }
-
-    _loadNotes() {
-        this._list.removeAll();
-        this._empty = null;
-        this._rows = [];
-        this._search.set_text('');
-        for (const {id, filename} of listNotes()) {
-            const title = noteTitle(filename);
-            const item = new PopupMenu.PopupMenuItem(title.slice(0, 240));
-            item.label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            item.connect('activate', () => this._ext.launch('open', id));
-            item.connect('key-focus-in', () => this._list.scrollTo(item));
-            this._list.addMenuItem(item);
-            this._rows.push({id, title: title.normalize().toLowerCase(), item});
-        }
-        this._empty = new PopupMenu.PopupMenuItem('', {reactive: false, can_focus: false});
-        this._list.addMenuItem(this._empty);
-        this._filterNotes();
-    }
-
-    _filterNotes() {
-        const query = this._search.get_text().trim().normalize().toLowerCase();
-        let found = false;
-        for (const {title, item} of this._rows) {
-            item.visible = title.includes(query);
-            found ||= item.visible;
-        }
-        if (this._empty) {
-            this._empty.label.set_text(query ? 'No matching notes' : 'No notes yet');
-            this._empty.visible = !found;
-        }
-        this._list.actor.get_vadjustment().set_value(0);
-    }
-});
 
 export default class StickyNotesExtension extends Extension {
     enable() {
         prepareStorage();
-        this._positions = Object.create(null);
         try {
-            const positions = JSON.parse(readText(Gio.File.new_for_path(POS_FILE)));
-            if (positions && typeof positions === 'object' && !Array.isArray(positions))
-                Object.assign(this._positions, positions);
-        } catch (_e) { /* first run */ }
-
-        this._handlers = new Map(); // Meta.Window -> signal IDs
-        this._processes = new Set();
+            this._positions = readRecord(POS_FILE);
+        } catch (error) {
+            console.warn(error.message);
+            this._positions = null;
+        }
+        this._handlers = new Map();
+        this._process = null;
+        this._pendingActions = [];
         this._busRequests = new Gio.Cancellable();
         this._appOwner = null;
         this._appPid = 0;
         this._saveTimer = 0;
-        this._restoreId = 0;
-        this._restoreSettleId = 0;
         this._restackIdle = 0;
-        this._restoring = false;
 
-        this._indicator = new Indicator(this);
+        this._indicator = new Indicator((action, id) => this.launch(action, id));
         Main.panel.addToStatusArea(this.uuid, this._indicator);
 
-        this._mapId = global.window_manager.connect('map', (_wm, actor) => this._onWindow(actor.meta_window, true));
+        this._mapId = global.window_manager.connect('map', (_wm, actor) => this._onWindow(actor.meta_window));
         this._restackedId = global.display.connect('restacked', () => this._queueRestack());
         const bus = Gio.DBus.session;
         this._noteActions = Gio.DBusActionGroup.get(bus, APP_ID, APP_PATH);
+        this._actionAddedId = this._noteActions.connect('action-added', () => this._dispatch());
         this._watchId = Gio.bus_watch_name_on_connection(bus, APP_ID, Gio.BusNameWatcherFlags.NONE,
             (_connection, _name, owner) => this._identifyApp(bus, owner),
             () => {
@@ -194,10 +51,14 @@ export default class StickyNotesExtension extends Extension {
             else this._queueRestack();
         });
 
-        // bring back the notes that were open (after login / enabling)
-        this._startId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 3, () => {
+        this._startId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._startId = 0;
-            if (!Main.sessionMode.isLocked && listNotes().length) this.launch('restore');
+            try {
+                if (listNoteFiles(NOTES_DIR).length)
+                    this.launch('restore');
+            } catch (error) {
+                console.warn(`Could not list notes: ${error.message}`);
+            }
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -210,19 +71,23 @@ export default class StickyNotesExtension extends Extension {
         Gio.bus_unwatch_name(this._watchId);
         this._busRequests.cancel();
         this._busRequests = null;
-        if (this._appPid) this._noteActions.activate_action('shutdown-notes', null);
+        if (this._noteActions.has_action('shutdown-notes'))
+            this._noteActions.activate_action('shutdown-notes', null);
+        else if (this._process)
+            this._process.send_signal(SIGTERM);
+        this._noteActions.disconnect(this._actionAddedId);
         this._noteActions = null;
         this._appOwner = null;
         this._appPid = 0;
-        for (const process of this._processes) process.send_signal(SIGTERM);
-        this._processes = null;
+        this._process = null;
+        this._pendingActions = null;
         this._loginManager.disconnect(this._sleepId);
         this._loginManager = null;
-        for (const [win, ids] of this._handlers) {
-            for (const id of ids) win.disconnect(id);
+        for (const [win, record] of this._handlers) {
+            this._forgetWindow(win, record);
             // Restoring the window list during lock can add clones to a destroyed overview.
-            if (!Main.sessionMode.isLocked && win.get_client_type() === Meta.WindowClientType.WAYLAND)
-                win.show_in_window_list?.();
+            if (record.id && !Main.sessionMode.isLocked)
+                win.show_in_window_list();
         }
         this._handlers = null;
         if (this._saveTimer) {
@@ -232,31 +97,46 @@ export default class StickyNotesExtension extends Extension {
         }
         if (this._startId) GLib.Source.remove(this._startId);
         this._startId = 0;
-        if (this._restoreId) GLib.Source.remove(this._restoreId);
-        this._restoreId = 0;
-        if (this._restoreSettleId) GLib.Source.remove(this._restoreSettleId);
-        this._restoreSettleId = 0;
         if (this._restackIdle) GLib.Source.remove(this._restackIdle);
         this._restackIdle = 0;
-        this._indicator?.destroy();
+        this._indicator.destroy();
         this._indicator = null;
         this._positions = null;
     }
 
     launch(action, id = '') {
-        if (Main.sessionMode.isLocked || !this._processes) return;
+        if (Main.sessionMode.isLocked || !this._noteActions) return;
+        const parameter = action === 'open' ? new GLib.Variant('s', id) : null;
+        this._pendingActions.push({action, parameter});
+        this._dispatch();
+        if (!this._pendingActions.length) return;
+        if (this._process) return;
         try {
             const process = Gio.Subprocess.new(
-                ['gjs', '-m', `${this.path}/app/main.js`, `--${action}${id ? `=${id}` : ''}`],
+                ['gjs', '-m', `${this.path}/app/main.js`, '--gapplication-service'],
                 Gio.SubprocessFlags.NONE);
-            const processes = this._processes;
-            processes.add(process);
+            this._process = process;
             process.wait_async(null, (_process, result) => {
                 process.wait_finish(result);
-                processes.delete(process);
+                if (this._process !== process) return;
+                this._process = null;
+                if (this._pendingActions.length) {
+                    this._pendingActions = [];
+                    Main.notifyError('Sticky Notes', 'The notes app exited before it could open.');
+                }
             });
-        } catch (e) {
-            Main.notifyError('Sticky Notes', `Could not start the notes app: ${e.message}`);
+        } catch (error) {
+            this._pendingActions = [];
+            Main.notifyError('Sticky Notes', `Could not start the notes app: ${error.message}`);
+        }
+    }
+
+    _dispatch() {
+        while (this._pendingActions.length) {
+            const {action, parameter} = this._pendingActions[0];
+            if (!this._noteActions.has_action(action)) return;
+            this._pendingActions.shift();
+            this._noteActions.activate_action(action, parameter);
         }
     }
 
@@ -270,14 +150,17 @@ export default class StickyNotesExtension extends Extension {
                     const [pid] = bus.call_finish(result).deepUnpack();
                     if (this._appOwner !== owner || !this._handlers) return;
                     this._appPid = pid;
-                    for (const actor of global.get_window_actors()) this._onWindow(actor.meta_window, true);
-                } catch (_e) { /* the app exited or the extension was disabled */ }
+                    for (const actor of global.get_window_actors()) this._onWindow(actor.meta_window);
+                } catch (error) {
+                    if (this._appOwner === owner && this._handlers)
+                        console.warn(`Could not identify the notes app: ${error.message}`);
+                }
             });
     }
 
     _onShellClick(event) {
         if ((event.type() === Clutter.EventType.BUTTON_PRESS || event.type() === Clutter.EventType.TOUCH_BEGIN) &&
-            this._handlers.has(global.display.focus_window)) {
+            this._handlers.get(global.display.focus_window)?.id) {
             // Shell surfaces can receive a click without taking focus from the note.
             let actor = global.stage.get_event_actor(event);
             while (actor && !(actor instanceof Meta.WindowActor)) actor = actor.get_parent();
@@ -286,60 +169,57 @@ export default class StickyNotesExtension extends Extension {
         return Clutter.EVENT_PROPAGATE;
     }
 
-    _onWindow(win, fresh) {
+    _onWindow(win) {
         if (!win || this._handlers.has(win) || !this._appPid || win.get_pid() !== this._appPid ||
-            win.get_gtk_application_id() !== APP_ID || !ID_RE.test(win.get_title() ?? ''))
+            win.get_gtk_application_id() !== APP_ID)
             return;
-        win.stick();
-        if (win.get_client_type() === Meta.WindowClientType.WAYLAND)
-            win.hide_from_window_list?.();
-
-        const id = win.get_title()?.match(ID_RE)?.[1];
-        const pos = id && this._positions[id];
-        if (fresh && Number.isSafeInteger(pos?.x) && Number.isSafeInteger(pos?.y) &&
-            Math.abs(pos.x) < 1000000 && Math.abs(pos.y) < 1000000) {
-            // don't let the compositor's initial placement overwrite the saved position
-            this._restoring = true;
-            win.move_frame(true, pos.x, pos.y);
-            if (this._restoreId) GLib.Source.remove(this._restoreId);
-            if (this._restoreSettleId) GLib.Source.remove(this._restoreSettleId);
-            this._restoreSettleId = 0;
-            this._restoreId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
-                this._restoreId = 0;
-                if (this._handlers.has(win)) win.move_frame(true, pos.x, pos.y);
-                this._restoreSettleId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 600, () => {
-                    this._restoreSettleId = 0;
-                    this._restoring = false;
-                    return GLib.SOURCE_REMOVE;
-                });
-                return GLib.SOURCE_REMOVE;
-            });
-        }
-
-        this._handlers.set(win, [
-            win.connect('position-changed', () => this._queueSave(win)),
-            win.connect('notify::title', () => this._applyPin(win)),
-            win.connect('unmanaged', () => {
-                for (const id of this._handlers.get(win)) win.disconnect(id);
-                this._handlers.delete(win);
-            }),
-        ]);
-        this._applyPin(win);
+        const path = win.get_gtk_window_object_path();
+        if (!path) return;
+        const group = Gio.DBusActionGroup.get(Gio.DBus.session, this._appOwner, path);
+        const record = {group, id: null, positionId: 0};
+        this._handlers.set(win, record);
+        record.addedId = group.connect('action-added::note', () => this._updateWindow(win, record));
+        record.stateId = group.connect('action-state-changed::note', () => this._updateWindow(win, record));
+        record.unmanagedId = win.connect('unmanaged', () => this._forgetWindow(win, record));
+        if (group.has_action('note')) this._updateWindow(win, record);
     }
 
-    _hideUnpinned() {
-        for (const win of this._handlers.keys()) {
-            if (!win.is_above() && !win.minimized && win.can_minimize())
-                win.minimize();
+    _updateWindow(win, record) {
+        const state = record.group.get_action_state('note');
+        if (!state?.is_of_type(new GLib.VariantType('(sb)'))) return;
+        const [id, pinned] = state.deepUnpack();
+        if (!record.id) {
+            if (!/^[a-z0-9]{6}$/.test(id)) return;
+            record.id = id;
+            win.stick();
+            win.hide_from_window_list();
+            const position = this._positions?.[id];
+            if (Number.isInteger(position?.x) && Number.isInteger(position.y) &&
+                Math.abs(position.x) < 1000000 && Math.abs(position.y) < 1000000)
+                win.move_frame(true, position.x, position.y);
+            record.positionId = win.connect('position-changed', () => this._queueSave(win, id));
         }
-    }
 
-    _applyPin(win) {
-        if (win.get_title()?.match(ID_RE)?.[2]) {
+        if (pinned) {
             win.make_above();
         } else {
             win.unmake_above();
             this._queueRestack();
+        }
+    }
+
+    _forgetWindow(win, record) {
+        record.group.disconnect(record.addedId);
+        record.group.disconnect(record.stateId);
+        win.disconnect(record.unmanagedId);
+        if (record.positionId) win.disconnect(record.positionId);
+        this._handlers.delete(win);
+    }
+
+    _hideUnpinned() {
+        for (const [win, record] of this._handlers) {
+            if (record.id && !win.is_above() && !win.minimized && win.can_minimize())
+                win.minimize();
         }
     }
 
@@ -353,11 +233,11 @@ export default class StickyNotesExtension extends Extension {
             for (const win of global.display.sort_windows_by_stacking(windows)) {
                 if (win.minimized) continue;
                 const layer = win.get_layer();
-                if (this._handlers.has(win)) {
+                if (this._handlers.get(win)?.id) {
                     if (win.is_above()) continue;
                     unpinned.push({win, layer});
                     if (layersWithApps.has(layer)) layersToLower.add(layer);
-                } else if (!win.get_transient_for() || !this._handlers.has(win.get_transient_for())) {
+                } else if (!win.get_transient_for() || !this._handlers.get(win.get_transient_for())?.id) {
                     layersWithApps.add(layer);
                 }
             }
@@ -370,10 +250,8 @@ export default class StickyNotesExtension extends Extension {
         });
     }
 
-    _queueSave(win) {
-        if (this._restoring) return;
-        const id = win.get_title()?.match(ID_RE)?.[1];
-        if (!id) return;
+    _queueSave(win, id) {
+        if (!this._positions) return;
         const {x, y} = win.get_frame_rect();
         this._positions[id] = {x, y};
         if (this._saveTimer) GLib.Source.remove(this._saveTimer);
@@ -387,6 +265,8 @@ export default class StickyNotesExtension extends Extension {
     _savePositions() {
         try {
             writePrivateFile(POS_FILE, new TextEncoder().encode(JSON.stringify(this._positions)));
-        } catch (_e) { /* the data directory may be unavailable */ }
+        } catch (error) {
+            console.warn(`Could not save note positions: ${error.message}`);
+        }
     }
 }

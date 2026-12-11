@@ -5,8 +5,11 @@ import {inline} from './markdown.js';
 import {loadPreview} from './images.js';
 
 export function openUri(uri) {
-    if (/^(https?:|mailto:)/.test(uri)) {
-        try { Gio.AppInfo.launch_default_for_uri(uri, null); } catch (_e) { /* ignore */ }
+    if (!/^(https?:|mailto:)/.test(uri)) return;
+    try {
+        Gio.AppInfo.launch_default_for_uri(uri, null);
+    } catch (error) {
+        console.warn(`Could not open link: ${error.message}`);
     }
 }
 

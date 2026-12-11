@@ -2,11 +2,9 @@
 
 ## Compatibility
 
-The extension targets GNOME Shell 49 and 50. It uses the desktop session's native Wayland or X11 backend. The GNOME Shell version and distribution determine whether native Wayland notes can be hidden from the taskbar and window switcher.
+The extension targets GNOME Shell 50 and uses the native Wayland session.
 
-Text notes work without image dependencies. After installing the extension, choose **Set up image support…** in the Sticky Notes panel menu. This checks whether sandboxed image decoding works. If dependencies are missing on Ubuntu, Debian, Fedora, or Arch, choose **Install packages** to let PackageKit install them from your configured repositories. You may be asked to authenticate. Reopen Sticky Notes after installation. Where PackageKit is unavailable, the setup dialog gives the equivalent package-manager command.
-
-Image attachments and previews require the Gly 2.0 and GlyGtk4 2.0 introspection bindings, glycin loaders, and bubblewrap. On supported Ubuntu releases, the packages are `gir1.2-gly-2`, `gir1.2-glygtk4-2`, `glycin-loaders`, and `bubblewrap`.
+Text notes require GJS and the GTK 4 introspection bindings. For image attachments and previews, install the Gly 2.0 and GlyGtk4 2.0 introspection bindings, glycin loaders, and bubblewrap using your distribution's package manager. On Ubuntu these packages are `gir1.2-gly-2`, `gir1.2-glygtk4-2`, `glycin-loaders`, and `bubblewrap`. Reopen Sticky Notes after installing them.
 
 ## Install
 
@@ -29,12 +27,8 @@ curl -fsSL https://codeload.github.com/abishmangal/MD-Sticky-Notes/tar.gz/refs/h
   -o "$archive"
 mkdir -p -- "$extension_dir"
 tar -xzf "$archive" -C "$extension_dir" --strip-components=1 \
-  MD-Sticky-Notes-main/{metadata.json,extension.js,LICENSE,README.md,app,schemas}
+  MD-Sticky-Notes-main/{metadata.json,extension.js,stylesheet.css,LICENSE,README.md,app,schemas,shell}
 glib-compile-schemas --strict "$extension_dir/schemas"
-
-if ! gjs -m "$extension_dir/app/main.js" --check-images; then
-  printf '%s\n' 'For image support, choose Set up image support in the Sticky Notes panel menu after logging back in.'
-fi
 
 gjs -c '
 const {Gio} = imports.gi;
@@ -54,6 +48,14 @@ INSTALL
 ```
 
 After logging back in, open **Sticky Notes** from the top bar. Create a note or type its title in **Search notes**. Scroll the list to browse more results, or press Enter in the search field to open the first match.
+
+## Build a ZIP
+
+Run this command from the repository root.
+
+```sh
+gnome-extensions pack --extra-source=app --extra-source=shell --extra-source=LICENSE .
+```
 
 ## Uninstall
 

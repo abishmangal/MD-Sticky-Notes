@@ -1,18 +1,13 @@
-// Obsidian-style live preview on a plain GtkTextView: markdown stays in the buffer,
-// markers are hidden on lines/spans the cursor isn't in, and tables/images/rules/bullets/
-// checkboxes are drawn as overlay widgets.
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 import Gdk from 'gi://Gdk?version=4.0';
 import Pango from 'gi://Pango';
 
-import {parseMarkdown} from './markdown.js';
+import {HEADING_PREFIX, parseMarkdown} from './markdown.js';
 import {makeTable, makeImage, openUri} from './render.js';
 
 const cp = (str, idx) => [...str.slice(0, idx)].length;
-const unwrap = r => (Array.isArray(r) ? r[r.length - 1] : r); // GTK 4.14 vs 4.20 signatures
-const LISTRE = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?/;
 const rgba = s => { const c = new Gdk.RGBA(); c.parse(s); return c; };
 const V = Gtk.Orientation.VERTICAL;
 
@@ -38,14 +33,13 @@ export class LiveEditor {
         this._pool = {check: [], label: [], block: []};
         this._blocks = new Map();
         this._pending = 0;
-        this._settle = 0;
         this._lastW = -1;
         this._makeTags();
         this._changedId = this.buf.connect('changed', () => this.schedule());
         this._cursorId = this.buf.connect('notify::cursor-position', () => this.schedule());
         this._tickId = view.add_tick_callback(() => {
             if (view.get_width() !== this._lastW && view.get_width() > 0) this.schedule();
-            this._position(); // cheap: only moves overlays whose coordinates changed (layout validates lazily)
+            this._position();
             return GLib.SOURCE_CONTINUE;
         });
         this._ctrlClick();
@@ -54,13 +48,15 @@ export class LiveEditor {
     schedule() {
         if (this._pending) return;
         this._pending = GLib.idle_add(GLib.PRIORITY_HIGH_IDLE, () => {
-            this._pending = 0; this.refresh(); return GLib.SOURCE_REMOVE;
+            this._pending = 0;
+            this.refresh();
+            return GLib.SOURCE_REMOVE;
         });
     }
 
     dispose() {
-        for (const {request} of this._blocks.values()) request?.cancel();
-        if (this._pending) GLib.source_remove(this._pending);
+        for (const {request} of this._blocks.values()) if (request) request.cancel();
+        if (this._pending) GLib.Source.remove(this._pending);
         this.buf.disconnect(this._changedId);
         this.buf.disconnect(this._cursorId);
         this.view.remove_tick_callback(this._tickId);
@@ -115,7 +111,8 @@ export class LiveEditor {
                 return;
             }
             if (!(gesture.get_current_event_state() & Gdk.ModifierType.CONTROL_MASK)) return;
-            const it = unwrap(this.view.get_iter_at_location(bx, by));
+            const [found, it] = this.view.get_iter_at_location(bx, by);
+            if (!found) return;
             const off = it.get_line_offset();
             const hit = (this.links.get(it.get_line()) ?? []).find(l => off >= l.a && off <= l.z);
             if (hit) openUri(hit.url);
@@ -142,7 +139,7 @@ export class LiveEditor {
         const availW = Math.max(120, this._lastW - view.get_left_margin() - view.get_right_margin());
         const at = (l, idx) => {
             if (l >= lines.length) return buf.get_end_iter();
-            return unwrap(buf.get_iter_at_line_offset(l, cp(lines[l], idx)));
+            return buf.get_iter_at_line_offset(l, cp(lines[l], idx))[1];
         };
         const apply = (name, l, a, z) => { if (z > a) buf.apply_tag_by_name(name, at(l, a), at(l, z)); };
         const hide = (l, a, z) => apply('hide', l, a, z);
@@ -166,7 +163,7 @@ export class LiveEditor {
                     view.add_overlay(widget, 0, 0);
                     const click = new Gtk.GestureClick({button: 1});
                     click.connect('pressed', () => {
-                        buf.place_cursor(unwrap(buf.get_iter_at_line(widget._start)));
+                        buf.place_cursor(buf.get_iter_at_line(widget._start)[1]);
                         view.grab_focus();
                     });
                     widget.add_controller(click);
@@ -195,7 +192,7 @@ export class LiveEditor {
             const active = curLine >= b.start && curLine <= b.end;
             switch (b.type) {
             case 'heading': {
-                const l = b.start, m = lines[l].match(/^#{1,6}\s+/);
+                const l = b.start, m = lines[l].match(HEADING_PREFIX);
                 apply(`h${Math.min(b.level, 3)}`, l, 0, lines[l].length);
                 if (l !== curLine) hide(l, 0, m[0].length);
                 this._spans(lines[l], l, m[0].length, ctx, apply, hide);
@@ -205,7 +202,7 @@ export class LiveEditor {
                 for (let l = b.start; l <= b.end; l++) this._spans(lines[l], l, 0, ctx, apply, hide);
                 break;
             case 'item': {
-                const l = b.start, m = lines[l].match(LISTRE), len = m[0].length;
+                const l = b.start, len = b.prefixLength;
                 if (b.task) apply('done', l, len, lines[l].length);
                 if (l === curLine) apply('marker', l, 0, len);
                 else {
@@ -215,17 +212,14 @@ export class LiveEditor {
                     let w = this._pool[pool].pop();
                     if (!w) {
                         w = pool === 'check' ? new Gtk.CheckButton() : new Gtk.Label();
-                        // purely visual: clicks go to the text view, where _onPress handles them
-                        // (a real click on the widget would also move the cursor and swap the line to raw text)
+                        // Let the text view toggle the checkbox without moving the cursor.
                         w.set_can_target(false);
                         view.add_overlay(w, 0, 0);
                     }
-                    w._line = l; w._busy = true;
                     if (pool === 'check') w.set_active(b.task);
                     else w.set_label(b.ordered ? b.marker : (b.indent % 2 ? '◦' : '•'));
-                    w._busy = false;
                     w.set_visible(true);
-                    this.overlays.push({widget: w, kind: 'item', pool, line: l, col: cp(lines[l], len), indent: b.indent});
+                    this.overlays.push({widget: w, kind: 'item', pool, line: l, indent: b.indent});
                 }
                 this._spans(lines[l], l, len, ctx, apply, hide);
                 break;
@@ -266,12 +260,11 @@ export class LiveEditor {
         }
         for (const [key, {widget, request}] of this._blocks) {
             if (usedBlocks.has(key)) continue;
-            request?.cancel();
+            if (request) request.cancel();
             widget.remove(widget.get_first_child());
             this._pool.block.push(widget);
             this._blocks.delete(key);
         }
-        this._settle = 8;
     }
 
     _spans(line, l, base, ctx, apply, hide) {
@@ -315,18 +308,18 @@ export class LiveEditor {
 
     _toggleTask(line) {
         const buf = this.buf;
-        const ls = unwrap(buf.get_iter_at_line(line));
+        const [, ls] = buf.get_iter_at_line(line);
         const le = ls.copy();
         if (!le.ends_line()) le.forward_to_line_end();
         const text = buf.get_text(ls, le, true);
         const i = text.search(/\[[ xX]\]/);
         if (i < 0) return;
-        const a = unwrap(buf.get_iter_at_line_offset(line, cp(text, i) + 1));
+        const a = buf.get_iter_at_line_offset(line, cp(text, i) + 1)[1];
         const z = a.copy(); z.forward_char();
         const checked = text[i + 1] === ' ';
         buf.begin_user_action();
         buf.delete(a, z);
-        buf.insert(unwrap(buf.get_iter_at_line_offset(line, cp(text, i) + 1)), checked ? 'x' : ' ', -1);
+        buf.insert(buf.get_iter_at_line_offset(line, cp(text, i) + 1)[1], checked ? 'x' : ' ', -1);
         buf.end_user_action();
     }
 
@@ -337,19 +330,19 @@ export class LiveEditor {
     }
 
     _position() {
-        const view = this.view, buf = this.buf, lm = view.get_left_margin();
-        for (const o of this.overlays) {
-            try {
-                if (o.kind === 'block') {
-                    const [y] = view.get_line_yrange(unwrap(buf.get_iter_at_line(o.line)));
-                    this._move(o, lm, y);
-                } else {
-                    const [y] = view.get_line_yrange(unwrap(buf.get_iter_at_line(o.line)));
-                    const fh = this._fontHeight ??= view.create_pango_layout('Ag').get_pixel_size()[1];
-                    const h = o.widget.measure(V, -1)[1];
-                    this._move(o, lm + o.indent * 18, Math.round(y + (fh - h) / 2));
-                }
-            } catch (_e) { /* layout not ready yet */ }
+        const {view, buf} = this;
+        const margin = view.get_left_margin();
+        for (const overlay of this.overlays) {
+            const [found, iter] = buf.get_iter_at_line(overlay.line);
+            if (!found) continue;
+            const [y] = view.get_line_yrange(iter);
+            if (overlay.kind === 'block') {
+                this._move(overlay, margin, y);
+            } else {
+                const fontHeight = this._fontHeight ??= view.create_pango_layout('Ag').get_pixel_size()[1];
+                const height = overlay.widget.measure(V, -1)[1];
+                this._move(overlay, margin + overlay.indent * 18, Math.round(y + (fontHeight - height) / 2));
+            }
         }
     }
 }

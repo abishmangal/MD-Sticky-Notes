@@ -6,12 +6,11 @@ import Gdk from 'gi://Gdk?version=4.0';
 import Pango from 'gi://Pango';
 
 import * as Store from './store.js';
+import {HEADING_PREFIX, LIST_PREFIX} from './markdown.js';
 import {LiveEditor} from './live.js';
 import {titleOf} from './note-files.js';
-import {decodeImage, imageBindingsAvailable, readImageFile, readImageStream} from './images.js';
+import {decodeImage, imageSupportError, readImageFile, readImageStream} from './images.js';
 
-let GdkX11 = null;
-try { GdkX11 = (await import('gi://GdkX11?version=4.0')).default; } catch (_e) { /* Wayland-only setup */ }
 const CLIPBOARD_IMAGES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/tiff', 'image/bmp'];
 
 export const NoteWindow = GObject.registerClass(
@@ -25,16 +24,9 @@ class NoteWindow extends Gtk.ApplicationWindow {
         this._timers = {};
         this._imageRequests = new Gio.Cancellable();
         this.add_css_class('sticky');
-        this.connect('realize', () => {
-            const surface = this.get_surface();
-            if (!GdkX11 || !(surface instanceof GdkX11.X11Surface)) return;
-
-            this.refreshTaskbarHints();
-            // Mutter can drop the hints across minimize and restore.
-            surface.connect('notify::state', () => this.refreshTaskbarHints());
-        });
-        this.connect_after('map', () => this.refreshTaskbarHints());
-        this._setColor(Object.hasOwn(Store.COLORS, meta.color) ? meta.color : 'white', false);
+        this._noteAction = new Gio.SimpleAction({name: 'note', enabled: false, state: this._noteState()});
+        this.add_action(this._noteAction);
+        this._setColor(Store.COLORS.includes(meta.color) ? meta.color : 'white', false);
         this.set_opacity(Math.round(meta.opacity ?? 100) / 100);
 
         this._buildHeader();
@@ -99,32 +91,25 @@ class NoteWindow extends Gtk.ApplicationWindow {
             switch (keyval) {
             case Gdk.KEY_b: this._wrap('**', '**'); return true;
             case Gdk.KEY_i: this._wrap('*', '*'); return true;
-            case Gdk.KEY_l: this._toggleTaskLine(); return true;          // Ctrl+L checklist
-            case Gdk.KEY_Return: case Gdk.KEY_KP_Enter: this._toggleTaskLine(); return true; // Ctrl+Enter
-            case Gdk.KEY_L: this._editLine(l => l.replace(/^(\s*)(?:[-*+]\s+)?/, '$1- ')); return true; // Ctrl+Shift+L bullet
+            case Gdk.KEY_l: this._toggleTaskLine(); return true;
+            case Gdk.KEY_Return: case Gdk.KEY_KP_Enter: this._toggleTaskLine(); return true;
+            case Gdk.KEY_L: this._insertBullet(); return true;
             case Gdk.KEY_1: case Gdk.KEY_2: case Gdk.KEY_3: {
                 const n = keyval - Gdk.KEY_0;
-                this._editLine(l => `${'#'.repeat(n)} ${l.replace(/^#{1,6}\s+/, '')}`); return true;
+                this._editLine(l => `${'#'.repeat(n)} ${l.replace(HEADING_PREFIX, '')}`); return true;
             }
-            case Gdk.KEY_0: this._editLine(l => l.replace(/^#{1,6}\s+/, '')); return true; // Ctrl+0 plain text
+            case Gdk.KEY_0: this._editLine(l => l.replace(HEADING_PREFIX, '')); return true;
             case Gdk.KEY_T: if (shift) { this._insertTable(); return true; } return false;
-            case Gdk.KEY_K: this._wrap('```\n', '\n```'); return true;  // Ctrl+Shift+K code block
-            case Gdk.KEY_P: this._pickImage(); return true;                // Ctrl+Shift+P image
+            case Gdk.KEY_K: this._insertCodeBlock(); return true;
+            case Gdk.KEY_P: this._pickImage(); return true;
             }
             return false;
         });
         this.add_controller(keys);
     }
 
-    refreshTaskbarHints() {
-        const surface = this.get_surface();
-        if (!GdkX11 || !(surface instanceof GdkX11.X11Surface)) return;
-        surface.set_skip_taskbar_hint(true);
-        surface.set_skip_pager_hint(true);
-    }
-
     _debounce(key, ms, fn) {
-        if (this._timers[key]) GLib.source_remove(this._timers[key]);
+        if (this._timers[key]) GLib.Source.remove(this._timers[key]);
         this._timers[key] = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
             this._timers[key] = 0; fn(); return GLib.SOURCE_REMOVE;
         });
@@ -152,7 +137,7 @@ class NoteWindow extends Gtk.ApplicationWindow {
 
     _finishEditing() {
         for (const timer of Object.values(this._timers))
-            if (timer) GLib.source_remove(timer);
+            if (timer) GLib.Source.remove(timer);
         this._imageRequests.cancel();
         this._live.dispose();
     }
@@ -168,17 +153,19 @@ class NoteWindow extends Gtk.ApplicationWindow {
     }
 
     _updateTitle() {
-        // The trailing " · id" lets the shell extension restore this window's position.
-        // trailing '!' = pinned (always on top), read by the shell extension
         const title = titleOf(this._text());
         this._heading.set_label(title.slice(0, 40));
         this._headerHeading.set_label(title);
         this._headerHeading.set_tooltip_text(title);
-        this.set_title(`${title.slice(0, 40)} · ${this.noteId}${this._meta.pinned ? '!' : ''}`);
+        this.set_title(title.slice(0, 40));
+    }
+
+    _noteState() {
+        return new GLib.Variant('(sb)', [this.noteId, !!this._meta.pinned]);
     }
 
     _setColor(name, persist = true) {
-        for (const c of Object.keys(Store.COLORS)) this.remove_css_class(c);
+        for (const c of Store.COLORS) this.remove_css_class(c);
         this.add_css_class(name);
         this._meta.color = name;
         if (persist) {
@@ -286,10 +273,13 @@ class NoteWindow extends Gtk.ApplicationWindow {
         });
         pin.add_css_class('flat');
         pin.update_property([Gtk.AccessibleProperty.LABEL], ['Keep on top']);
-        pin.connect('toggled', () => { this._meta.pinned = pin.get_active(); Store.saveMeta(); this._updateTitle(); });
+        pin.connect('toggled', () => {
+            this._meta.pinned = pin.get_active();
+            this._noteAction.set_state(this._noteState());
+            Store.saveMeta();
+        });
         row.append(pin);
         row.append(this._headerHeading);
-        // An XWayland grab cannot see clicks on the Wayland desktop.
         const pop = this._optionsPopover = new Gtk.Popover({autohide: false});
         this.connect('notify::is-active', () => {
             if (!this.is_active) this.dismissOptions();
@@ -299,7 +289,7 @@ class NoteWindow extends Gtk.ApplicationWindow {
         const options = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 8,
             margin_top: 8, margin_bottom: 8, margin_start: 8, margin_end: 8});
         const palette = new Gtk.Grid({column_spacing: 6, row_spacing: 6});
-        Object.keys(Store.COLORS).forEach((name, i) => {
+        Store.COLORS.forEach((name, i) => {
             const swatch = new Gtk.Button({tooltip_text: name[0].toUpperCase() + name.slice(1)});
             swatch.add_css_class('swatch');
             swatch.add_css_class(name);
@@ -409,8 +399,8 @@ class NoteWindow extends Gtk.ApplicationWindow {
     _buildToolbar() {
         const bar = new Gtk.Box({orientation: Gtk.Orientation.HORIZONTAL, spacing: 2});
         bar.add_css_class('toolbar-row');
-        const add = (label, tip, fn) => {
-            const b = Gtk.Button.new_with_label(label);
+        const add = (label, tip, fn, icon = null) => {
+            const b = icon ? Gtk.Button.new_from_icon_name(icon) : Gtk.Button.new_with_label(label);
             b.add_css_class('flat'); b.set_tooltip_text(tip);
             b.set_focus_on_click(false);
             b.connect('clicked', () => { fn(); this._view.grab_focus(); });
@@ -418,16 +408,15 @@ class NoteWindow extends Gtk.ApplicationWindow {
         };
         add('B', 'Bold (Ctrl+B)', () => this._wrap('**', '**'));
         add('I', 'Italic (Ctrl+I)', () => this._wrap('*', '*'));
-        add('H', 'Heading (Ctrl+1/2/3)', () => this._editLine(l => `## ${l.replace(/^#{1,6}\s+/, '')}`));
+        add('H', 'Heading (Ctrl+1/2/3)', () => this._editLine(l => `## ${l.replace(HEADING_PREFIX, '')}`));
         add('☑', 'Checklist item (Ctrl+L or Ctrl+Enter)', () => this._toggleTaskLine());
-        add('•', 'Bullet item (Ctrl+Shift+L)', () => this._editLine(l => l.replace(/^(\s*)(?:[-*+]\s+)?/, '$1- ')));
+        add('•', 'Bullet item (Ctrl+Shift+L)', () => this._insertBullet());
         add('▦', 'Insert table (Ctrl+Shift+T)', () => this._insertTable());
-        add('‹›', 'Code block (Ctrl+Shift+K)', () => this._wrap('```\n', '\n```'));
-        add('🖼', 'Insert image (Ctrl+Shift+P)', () => this._pickImage());
+        add('‹›', 'Code block (Ctrl+Shift+K)', () => this._insertCodeBlock());
+        add(null, 'Insert image (Ctrl+Shift+P)', () => this._pickImage(), 'insert-image-symbolic');
         return bar;
     }
 
-    // ---- editing helpers ----
     _wrap(pre, post) {
         const b = this._buffer;
         const [has, s, e] = b.get_selection_bounds();
@@ -443,13 +432,6 @@ class NoteWindow extends Gtk.ApplicationWindow {
         }
     }
 
-    _linePrefix(prefix) {
-        const b = this._buffer;
-        const it = b.get_iter_at_mark(b.get_insert());
-        it.set_line_offset(0);
-        b.insert(it, prefix, -1);
-    }
-
     _editLine(fn) {
         const b = this._buffer;
         const cur = b.get_iter_at_mark(b.get_insert());
@@ -463,14 +445,24 @@ class NoteWindow extends Gtk.ApplicationWindow {
         b.end_user_action();
     }
 
+    _insertBullet() {
+        this._editLine(line => line.replace(/^(\s*)(?:[-*+]\s+)?/, '$1- '));
+    }
+
+    _insertCodeBlock() {
+        this._wrap('```\n', '\n```');
+    }
+
     _toggleTaskLine() {
-        this._editLine(l => {
-            let m = l.match(/^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\](\s.*|)$/);
-            if (m) return `${m[1]}[${m[2] === ' ' ? 'x' : ' '}]${m[3]}`;
-            m = l.match(/^(\s*(?:[-*+]|\d+[.)])\s+)(.*)$/);
-            if (m) return `${m[1]}[ ] ${m[2]}`;
-            m = l.match(/^(\s*)(.*)$/);
-            return `${m[1]}- [ ] ${m[2]}`;
+        this._editLine(line => {
+            const match = line.match(LIST_PREFIX);
+            if (!match)
+                return line.replace(/^(\s*)/, '$1- [ ] ');
+            const [, indent, marker, spacing, task, taskSpacing] = match;
+            const prefix = indent + marker + spacing;
+            if (task === undefined)
+                return `${prefix}[ ] ${line.slice(prefix.length)}`;
+            return `${prefix}[${task === ' ' ? 'x' : ' '}]${taskSpacing}${line.slice(match[0].length)}`;
         });
     }
 
@@ -500,13 +492,17 @@ class NoteWindow extends Gtk.ApplicationWindow {
             try {
                 const f = d.open_finish(res);
                 if (f) this._attachImage(readImageFile(f, this._imageRequests), f.get_basename());
-            } catch (_e) { /* cancelled */ }
+            } catch (error) {
+                if (!this._dialogCancelled(error))
+                    this._showError('Could not select the image', error);
+            }
         });
     }
 
     _canAttachImage() {
-        if (imageBindingsAvailable() && GLib.find_program_in_path('bwrap')) return true;
-        this._app.setupImages();
+        const message = imageSupportError();
+        if (!message) return true;
+        new Gtk.AlertDialog({message: 'Image support is unavailable', detail: message}).show(this);
         return false;
     }
 
@@ -517,15 +513,26 @@ class NoteWindow extends Gtk.ApplicationWindow {
         const ls = cur.copy();
         ls.set_line_offset(0);
         const line = b.get_text(ls, cur, true);
-        const m = line.match(/^(\s*)([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?(.*)$/);
-        if (!m) return false;
-        if (m[4] === '') { b.delete(ls, cur); return true; }
-        let marker = m[2];
+        const match = line.match(LIST_PREFIX);
+        if (!match) return false;
+        const [, indent, originalMarker, , , taskSpacing] = match;
+        const prefixLength = match[0].length - (taskSpacing === '' ? 3 : 0);
+        if (prefixLength === line.length) {
+            b.delete(ls, cur);
+            return true;
+        }
+        let marker = originalMarker;
         const om = marker.match(/^(\d+)([.)])$/);
         if (om) marker = `${+om[1] + 1}${om[2]}`;
-        b.insert_at_cursor(`\n${m[1]}${marker} ${m[3] ? '[ ] ' : ''}`, -1);
+        b.insert_at_cursor(`\n${indent}${marker} ${taskSpacing ? '[ ] ' : ''}`, -1);
         this._view.scroll_mark_onscreen(b.get_insert());
         return true;
+    }
+
+    _dialogCancelled(error) {
+        return error instanceof GLib.Error &&
+            (error.matches(Gtk.DialogError, Gtk.DialogError.CANCELLED) ||
+             error.matches(Gtk.DialogError, Gtk.DialogError.DISMISSED));
     }
 
     _confirmDelete() {
@@ -539,7 +546,10 @@ class NoteWindow extends Gtk.ApplicationWindow {
                 Store.deleteNote(this.noteId);
                 this._deleted = true;
                 this.close();
-            } catch (_e) { /* cancelled */ }
+            } catch (error) {
+                if (!this._dialogCancelled(error))
+                    this._showError('Could not delete the note', error);
+            }
         });
     }
 });
